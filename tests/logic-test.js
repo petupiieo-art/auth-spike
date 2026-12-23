@@ -45,6 +45,9 @@ function makeCtx(sheetsInit, props, opts) {
     CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ GOOGLE_CLIENT_ID: 'CID', ...props })[k] || null }) },
     UrlFetchApp: { fetch: url => { const t = decodeURIComponent(String(url).split('id_token=')[1]);
+      // Google's real answer for an expired token is HTTP 400 with error=invalid_token, not a 200 with a past exp.
+      if (t === 'tok-expired-at-google') return { getResponseCode: () => 400,
+        getContentText: () => JSON.stringify({ error: 'invalid_token', error_description: 'Invalid Value' }) };
       return TOKENS[t] ? { getResponseCode: () => 200, getContentText: () => JSON.stringify(TOKENS[t]) }
                        : { getResponseCode: () => 400, getContentText: () => '{}' }; } },
     Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
@@ -69,8 +72,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '9977b168085860069704eea2bd51015a5a27e8ef67e46f4092b186dce82303cb';
-const EXPECTED_VERSION = 'auth-spike-r4';
+const EXPECTED_SHA = '7a7dc6a1c3598c0270b7128945032e67083b4e4c0c4d29ade68e82001969e2eb';
+const EXPECTED_VERSION = 'auth-spike-r5';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -257,7 +260,9 @@ t('non-string token', () => code(call(E0(), 'whoami', {}, 12345)) === 'NO_TOKEN'
 t('garbage token', () => code(call(E0(), 'whoami', {}, 'garbage')) === 'INVALID_TOKEN');
 t('wrong audience', () => code(call(E0(), 'whoami', {}, 'tok-wrong-aud')) === 'INVALID_TOKEN');
 t('wrong issuer', () => code(call(E0(), 'whoami', {}, 'tok-wrong-iss')) === 'INVALID_TOKEN');
-t('expired token', () => code(call(E0(), 'whoami', {}, 'tok-expired')) === 'TOKEN_EXPIRED');
+t('expired token: tokeninfo answers 400 invalid_token -> INVALID_TOKEN', () => code(call(E0(), 'whoami', {}, 'tok-expired-at-google')) === 'INVALID_TOKEN');
+t('expired token: a 200 from tokeninfo with a past exp is still refused (defence in depth)', () => code(call(E0(), 'whoami', {}, 'tok-expired')) === 'INVALID_TOKEN');
+t('expiry is never reported separately: Code.gs contains no TOKEN_EXPIRED path', () => SRC.indexOf('TOKEN_EXPIRED') === -1);
 t('unverified email', () => code(call(E0(), 'whoami', {}, 'tok-unverified')) === 'INVALID_TOKEN');
 t('missing sub', () => code(call(E0(), 'whoami', {}, 'tok-no-sub')) === 'INVALID_TOKEN');
 t('missing GOOGLE_CLIENT_ID property', () => { const e = makeCtx({ Users: [H.slice(), ADMIN()], Clients_Canary: CLIENTS() }, { GOOGLE_CLIENT_ID: '' }); return code(call(e, 'whoami', {}, 'tok-admin')) === 'SERVER_NOT_CONFIGURED'; });
