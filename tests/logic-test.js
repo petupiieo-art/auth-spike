@@ -65,6 +65,34 @@ if (typeof probe.ctx.CODE_VERSION !== 'string' || !Array.isArray(probe.ctx.USERS
   process.exit(2);
 }
 console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
+
+// ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
+// Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
+// so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
+const EXPECTED_SHA = '9977b168085860069704eea2bd51015a5a27e8ef67e46f4092b186dce82303cb';
+const EXPECTED_VERSION = 'auth-spike-r4';
+const guardErrors = [];
+if (SHA !== EXPECTED_SHA) {
+  guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
+    + '    expected: ' + EXPECTED_SHA + '\n'
+    + '    actual:   ' + SHA);
+}
+if (probe.ctx.CODE_VERSION !== EXPECTED_VERSION) {
+  guardErrors.push('  CODE_VERSION is not the reviewed revision\n'
+    + '    expected: ' + EXPECTED_VERSION + '\n'
+    + '    actual:   ' + String(probe.ctx.CODE_VERSION));
+}
+if (guardErrors.length) {
+  console.error('');
+  console.error('==================================================================');
+  console.error('STOP: VERSION GUARD FAILED. backend/Code.gs is not the reviewed revision.');
+  console.error(guardErrors.join('\n'));
+  console.error('No tests were run: their results would certify the wrong file.');
+  console.error('Restore backend/Code.gs to the reviewed bytes and run again.');
+  console.error('==================================================================');
+  process.exit(1);
+}
+console.log('Version guard OK: sha256 and CODE_VERSION match the reviewed revision.');
 const H = probe.ctx.USERS_HEADERS.slice();
 
 // ---- Test helpers ----
