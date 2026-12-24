@@ -22,8 +22,17 @@ const TOKENS = {
   'tok-no-sub': tk({ sub:'', email:'gmail2@gmail.com' })
 };
 
+// The backend reads the clock only through Date.now(), so a test can move that clock instead of waiting 65
+// real minutes to prove what an expired token replay does.
+function clockDate(clock) {
+  const D = function (v) { return new Date(v); };
+  D.now = () => clock.t;
+  return D;
+}
+
 function makeCtx(sheetsInit, props, opts) {
   opts = opts || {};
+  const clock = opts.clock || { t: Date.now() };
   const sheets = sheetsInit, cache = {}, written = {};
   const rangeObj = (name) => ({
     setValues(v) { written[name] = v; return this; }, setNumberFormat() { return this; }, clearDataValidations() { return this; },
@@ -35,7 +44,7 @@ function makeCtx(sheetsInit, props, opts) {
   const wrapped = {};
   Object.keys(sheets).forEach(n => { wrapped[n] = sheetFromRows(sheets[n]); });
   const ctx = vm.createContext({
-    console, JSON, Math, Date, Number, String, Object, Array, Error,
+    console, JSON, Math, Date: clockDate(clock), Number, String, Object, Array, Error,
     Logger: { log() {} },
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({ getSheetByName: n => wrapped[n], insertSheet: n => newSheet(n) }),
@@ -56,7 +65,7 @@ function makeCtx(sheetsInit, props, opts) {
     Session: { getActiveUser: () => ({ getEmail: () => '' }) }
   });
   vm.runInContext(SRC, ctx);
-  return { ctx, sheets, written };
+  return { ctx, sheets, written, cache };
 }
 
 // ---- Fail fast if the backend under test is not the expected revision ----
@@ -72,8 +81,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '7a7dc6a1c3598c0270b7128945032e67083b4e4c0c4d29ade68e82001969e2eb';
-const EXPECTED_VERSION = 'auth-spike-r5';
+const EXPECTED_SHA = '66249578d2c40b961a0132c90b48c9eb713f7d1b3450d5f1943eb96534c33b23';
+const EXPECTED_VERSION = 'auth-spike-r6';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -112,9 +121,9 @@ const ADMIN = () => USER({ Email:'gmail1@gmail.com', Role:'ADMIN' });
 const EMP = (o) => USER(Object.assign({ Email:'gmail2@gmail.com', Role:'EMPLOYEE', EmployeeID:'EMP-A' }, o || {}));
 const CLIENTS = () => [['ClientID','EmployeeID','Name'],['CLI-A1','EMP-A','CANARY-A-Alice'],['CLI-A2','EMP-A','CANARY-A-Amal'],
   ['CLI-B1','EMP-B','CANARY-B-Bassem'],['CLI-B2','EMP-B','CANARY-B-Basma'],['CLI-X','','CANARY-BLANK-OWNER']];
-function env(userRows, props, headers) { // returns { ctx, users, clients }
+function env(userRows, props, headers, opts) { // returns { ctx, users, clients, cache }
   const users = [(headers || H).slice(), ...userRows.map(r => r.slice())];
-  const e = makeCtx({ Users: users, Clients_Canary: CLIENTS() }, props || {});
+  const e = makeCtx({ Users: users, Clients_Canary: CLIENTS() }, props || {}, opts || {});
   e.users = users; return e;
 }
 function call(e, action, payload, token, extra) {
@@ -123,6 +132,7 @@ function call(e, action, payload, token, extra) {
 }
 function raw(e, contents) { return JSON.parse(e.ctx.doPost(contents === undefined ? {} : { postData: { contents } }).text); }
 const code = r => r.ok ? 'OK' : r.error.code;
+const cacheKey = tok => 'tok:' + crypto.createHash('sha256').update(tok).digest('hex');
 function throwsCode(fn) { try { fn(); return 'NO_THROW'; } catch (e) { return e.code || 'ERR:' + e.message; } }
 
 // ======================= TESTS =======================
@@ -266,6 +276,81 @@ t('expiry is never reported separately: Code.gs contains no TOKEN_EXPIRED path',
 t('unverified email', () => code(call(E0(), 'whoami', {}, 'tok-unverified')) === 'INVALID_TOKEN');
 t('missing sub', () => code(call(E0(), 'whoami', {}, 'tok-no-sub')) === 'INVALID_TOKEN');
 t('missing GOOGLE_CLIENT_ID property', () => { const e = makeCtx({ Users: [H.slice(), ADMIN()], Clients_Canary: CLIENTS() }, { GOOGLE_CLIENT_ID: '' }); return code(call(e, 'whoami', {}, 'tok-admin')) === 'SERVER_NOT_CONFIGURED'; });
+
+G('11 Phase 1B closeout: T12 deleted row, T15 expiry replay, B2 typo email');
+
+// ---- T12: the guide's "delete Gmail 2's whole row, click whoami -> NOT_AUTHORIZED" ----
+const t12 = () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); return e; };
+t('T12: deleting the signed-in row answers NOT_AUTHORIZED', () => code(call(t12(), 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED');
+t('T12: it is NOT_AUTHORIZED and never USER_CONFIG_ERROR', () => {
+  const c = code(call(t12(), 'whoami', {}, 'tok-emp')); return c === 'NOT_AUTHORIZED' && c !== 'USER_CONFIG_ERROR'; });
+t('T12: the refused request carries no data', () => { const r = call(t12(), 'whoami', {}, 'tok-emp'); return r.ok === false && r.data === undefined; });
+t('T12: every action is refused for the deleted user, not just whoami', () => {
+  const e = t12(); return ['whoami','myClients','getClient'].every(a => code(call(e, a, { clientId:'CLI-A1' }, 'tok-emp')) === 'NOT_AUTHORIZED'); });
+t('T12: the other users are unaffected (the admin still works)', () => code(call(t12(), 'whoami', {}, 'tok-admin')) === 'OK');
+t('T12: re-adding the row lets the email bind the GoogleSub again', () => {
+  const e = t12(); e.users.push(EMP()); const r = call(e, 'whoami', {}, 'tok-emp');
+  return r.ok && e.users[2][H.indexOf('GoogleSub')] === '111'; });
+// The other half of T12: a broken configuration must never be answered as "no such user".
+t('T12: a broken configuration is USER_CONFIG_ERROR, never NOT_AUTHORIZED', () => {
+  const duplicate = env([ADMIN(), EMP(), EMP()]);
+  const headerless = makeCtx({ Users: [], Clients_Canary: CLIENTS() }, {});
+  const noSheet = makeCtx({ Clients_Canary: CLIENTS() }, {});
+  const h = H.filter(n => n !== 'Role'), idx = H.indexOf('Role');
+  const missingColumn = env([EMP().filter((_, i) => i !== idx)], {}, h);
+  return [duplicate, headerless, noSheet, missingColumn].every(e => code(call(e, 'whoami', {}, 'tok-emp')) === 'USER_CONFIG_ERROR'); });
+t('T12: a missing Clients_Canary sheet is USER_CONFIG_ERROR, not a crash', () => {
+  const e = makeCtx({ Users: [H.slice(), ['gmail2@gmail.com','111','EMPLOYEE','EMP-A','ACTIVE','ACTIVE']] }, {});
+  return code(call(e, 'myClients', {}, 'tok-emp')) === 'USER_CONFIG_ERROR'; });
+
+// ---- T15: "leave the tab open 65 minutes, then replay the original token" ----
+t('T15: an expired replay is refused with INVALID_TOKEN, with no separate expiry code', () => {
+  const clock = { t: Date.now() };
+  const e = env([ADMIN(), EMP()], {}, null, { clock });
+  const first = code(call(e, 'whoami', {}, 'tok-emp'));   // valid now, and its identity is cached
+  clock.t = Date.now() + 65 * 60 * 1000;                  // 65 minutes later, same token, same cache
+  return first === 'OK' && code(call(e, 'whoami', {}, 'tok-emp')) === 'INVALID_TOKEN'; });
+t('T15: a cached identity is not served past the token\'s own exp (the cache cannot extend a token\'s life)', () => {
+  const clock = { t: Date.now() };
+  const e = env([ADMIN(), EMP()], {}, null, { clock });
+  call(e, 'whoami', {}, 'tok-emp');
+  const cached = JSON.parse(e.cache[cacheKey('tok-emp')]);
+  clock.t = (cached.exp + 1) * 1000;                      // one second past the token's exp, entry still in the cache
+  return cached.exp > 0 && code(call(e, 'whoami', {}, 'tok-emp')) === 'INVALID_TOKEN'; });
+t('T15: a stale cache entry does not break a token Google still accepts', () => {
+  const e = env([ADMIN(), EMP()]);
+  e.cache[cacheKey('tok-emp')] = JSON.stringify({ sub:'111', email:'gmail2@gmail.com', exp: now() - 60 });
+  return code(call(e, 'whoami', {}, 'tok-emp')) === 'OK'; });
+t('T15: a stale cache entry cannot revive a token Google rejects', () => {
+  const e = env([ADMIN(), EMP()]);
+  e.cache[cacheKey('tok-expired-at-google')] = JSON.stringify({ sub:'111', email:'gmail2@gmail.com', exp: now() - 60 });
+  return code(call(e, 'whoami', {}, 'tok-expired-at-google')) === 'INVALID_TOKEN'; });
+
+// ---- B2: clear the GoogleSub and put a typo in the email ----
+const b2 = () => env([ADMIN(), EMP({ Email:'gmail2@gmial.com' })]);
+t('B2: a typo in the email with an empty GoogleSub answers NOT_AUTHORIZED', () => code(call(b2(), 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED');
+t('B2: the typo row is not bound and no cell is written', () => {
+  const e = b2(); const r = call(e, 'whoami', {}, 'tok-emp');
+  return !r.ok && r.data === undefined && e.users[2][H.indexOf('GoogleSub')] === '' && e.users[2][0] === 'gmail2@gmial.com'; });
+t('B2: the refusal repeats on a second click (it is not a one-off)', () => {
+  const e = b2(); return code(call(e, 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED' && code(call(e, 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED'; });
+t('B2: fixing the email lets the same token bind and work, so the typo was the cause', () => {
+  const e = b2(); call(e, 'whoami', {}, 'tok-emp'); e.users[2][0] = 'gmail2@gmail.com';
+  const r = call(e, 'whoami', {}, 'tok-emp');
+  return r.ok && r.data.employeeId === 'EMP-A' && e.users[2][H.indexOf('GoogleSub')] === '111'; });
+t('B2: the typo row never authorizes anyone else', () => code(call(b2(), 'whoami', {}, 'tok-stranger')) === 'NOT_AUTHORIZED');
+
+// ---- The three codes must stay distinct: none of them may swap with another ----
+t('closeout: each failure keeps its own code and none of them swap', () => {
+  const seen = {
+    deletedRow: code(call(t12(), 'whoami', {}, 'tok-emp')),
+    typoEmail: code(call(b2(), 'whoami', {}, 'tok-emp')),
+    expired: code(call(env([ADMIN(), EMP()]), 'whoami', {}, 'tok-expired-at-google')),
+    duplicate: code(call(env([ADMIN(), EMP(), EMP()]), 'whoami', {}, 'tok-emp')),
+    headerless: code(call(makeCtx({ Users: [], Clients_Canary: CLIENTS() }, {}), 'whoami', {}, 'tok-emp'))
+  };
+  return seen.deletedRow === 'NOT_AUTHORIZED' && seen.typoEmail === 'NOT_AUTHORIZED'
+    && seen.expired === 'INVALID_TOKEN' && seen.duplicate === 'USER_CONFIG_ERROR' && seen.headerless === 'USER_CONFIG_ERROR'; });
 
 // ---- Report ----
 console.log('\nResults by group:');

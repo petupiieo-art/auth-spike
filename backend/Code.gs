@@ -1,5 +1,5 @@
 /**
- * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 5.
+ * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 6.
  *
  * Deploy as web app: Execute as = Me, Who has access = Anyone.
  * Required Script Property: GOOGLE_CLIENT_ID  (your OAuth Web client ID).
@@ -35,11 +35,13 @@
  *
  * FAIL CLOSED
  *   A duplicate Email or GoogleSub anywhere in Users makes every request fail with USER_CONFIG_ERROR until fixed.
+ *   A Users or Clients_Canary sheet that is missing, or has no header row, is USER_CONFIG_ERROR too: a broken
+ *   configuration is never a crash and never a per-user answer.
  *
  * Throwaway test code: no business logic, no real data.
  */
 
-var CODE_VERSION = 'auth-spike-r5';
+var CODE_VERSION = 'auth-spike-r6';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -201,6 +203,7 @@ function authorize_(ident) {
     var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_USERS);
     if (!sh) throw fail_('USER_CONFIG_ERROR');
     var rows = sh.getDataRange().getValues();
+    if (!rows.length || !rows[0]) throw fail_('USER_CONFIG_ERROR'); // no header row at all: config fault, not a crash
 
     // Schema: exactly the approved columns; the old generic "Status" column is refused.
     var h = rows[0].map(function (x) { return String(x).trim(); });
@@ -313,7 +316,9 @@ function route_(action, payload, user) {
 /* ---------- helpers ---------- */
 
 function clients_() {
-  var rows = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CLIENTS).getDataRange().getValues();
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CLIENTS);
+  if (!sh) throw fail_('USER_CONFIG_ERROR'); // a missing canary sheet is a configuration fault, not a crash
+  var rows = sh.getDataRange().getValues();
   var h = rows[0];
   return rows.slice(1).map(function (r) {
     var o = {};
