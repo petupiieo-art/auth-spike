@@ -30,7 +30,28 @@
   working while Google is down, one key fetch for many requests, one verification for a repeated bad token, and
   that the backend source contains no tokeninfo call at all.
 
-**Deployment note:** `CODE_VERSION` is now `auth-spike-r7`, sha256
+**Authorization cache: an edit to the Users sheet lands within 10 seconds (Revision 8).**
+
+- `authorize_` now reuses a successful authorization for at most 10 seconds (`AUTHZ_TTL_SECONDS`), keyed by the
+  Google `sub` plus the email, so a normal request skips the sheet read and the script lock entirely.
+- **The guarantee is 10 seconds, not "immediately".** An edit to a role, an EmployeeID, a suspension or a deleted
+  row takes effect within 10 seconds. That includes a configuration fault: while a cached authorization is valid
+  the sheet is not read, so a duplicate row added mid-window is reported when the window closes.
+- Only successful authorizations are cached. Errors are never stored, so once the window closes a fault keeps
+  being reported on every request.
+- The expiry is stored inside the cached entry and checked on read, so the window holds even if the cache keeps
+  the entry longer than asked.
+- **Manual tests are affected.** In the guide, T10, T12 and T13 edit the Users sheet and click again; each of
+  those now needs a pause of about ten seconds between the edit and the click, or the click will legitimately
+  still see the previous authorization. T11 (EmploymentStatus) and T14 are unaffected.
+- New tests: the window expires and the sheet is re-read; inside the window the previous answer stands; a
+  configuration fault is reported as soon as the window closes and is never cached itself.
+
+**Deployment note:** `CODE_VERSION` is now `auth-spike-r8`, sha256
+`d178e9b3eeee91b936f6f827c0f714be0f12c40f0e2fb9e743f35533f40560a9`, and it supersedes r7 below. The live
+deployment keeps serving `auth-spike-r4` until Code.gs is pasted into the editor and redeployed.
+
+**Revision 7 deployment note (superseded by r8):** `CODE_VERSION` was `auth-spike-r7`, sha256
 `0ed5be245c9435cf3b6a5345bf9ad19f98addcacec10eeca1bacd5b62e8a9a48`. The live deployment keeps serving
 `auth-spike-r4` until Code.gs is pasted into the editor and redeployed, which is a separate, explicit step.
 

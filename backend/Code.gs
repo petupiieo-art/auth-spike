@@ -1,5 +1,5 @@
 /**
- * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 7.
+ * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 8.
  *
  * Deploy as web app: Execute as = Me, Who has access = Anyone.
  * Required Script Property: GOOGLE_CLIENT_ID  (your OAuth Web client ID).
@@ -22,7 +22,8 @@
  *   URL Fetch quota: the only outbound call left is a key refresh, at most a few times a day. Rejected tokens are
  *   remembered for 60 seconds, so a flood of the same bad token costs one cache read instead of a verification.
  *   After the signature: issuer is Google, audience equals our OAuth client ID, email_verified is true, sub and
- *   email are present, and the token is not expired. Authorization is re-read from the sheet on EVERY request.
+ *   email are present, and the token is not expired. Authorization is re-read from the sheet at most every
+ *   10 seconds (AUTHZ_TTL_SECONDS): an edit to the Users sheet takes effect within 10 seconds, not instantly.
  *   If Google's keys are unreachable and none are cached, the request is refused with AUTH_UNAVAILABLE: we fail
  *   closed, and we say it is our dependency that is down rather than blaming the caller's token.
  *   An expired token is answered with INVALID_TOKEN, never a separate expiry code: expiry and revocation are the
@@ -43,7 +44,7 @@
  * Throwaway test code: no business logic, no real data.
  */
 
-var CODE_VERSION = 'auth-spike-r7';
+var CODE_VERSION = 'auth-spike-r8';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -53,6 +54,7 @@ var JWKS_CACHE_KEY = 'google_jwks_v1';
 var JWKS_TTL_SECONDS = 21600;      // CacheService's maximum: 6 hours
 var NEGATIVE_CACHE_SECONDS = 60;   // how long a rejected token stays rejected without re-checking
 var IDENTITY_TTL_SECONDS = 300;    // how long a verified identity is reused
+var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet edit lands within 10 seconds
 
 // Default-deny policy: an action not listed here does not exist; a role not listed for an action is refused.
 var POLICY = {
@@ -303,8 +305,21 @@ function accessStatusEnforced_() { // Option B switch. Anything other than the e
   return PropertiesService.getScriptProperties().getProperty('ENABLE_ACCESS_STATUS') === 'true';
 }
 
+// AUTHORIZATION CACHE: an authorization result is reused for at most 10 seconds (AUTHZ_TTL_SECONDS), so an edit
+// to the Users sheet takes effect within 10 seconds rather than on the next request. The guarantee is 10 seconds,
+// not "immediately", and the expiry is stored with the entry so it holds even if the cache keeps it longer.
+// Only successful authorizations are cached: a configuration fault must be seen on the very next request.
 function authorize_(ident) {
   var enforceAccess = accessStatusEnforced_();
+  var cache = CacheService.getScriptCache();
+  var authzKey = 'authz:' + sha256_(ident.sub + '|' + ident.email + '|' + (enforceAccess ? 'b' : 'a'));
+  var cached = cache.get(authzKey);
+  if (cached) {
+    try {
+      var entry = JSON.parse(cached);
+      if (entry && entry.u && entry.exp > Date.now()) return entry.u;
+    } catch (x) { /* a corrupt entry is simply ignored and recomputed */ }
+  }
   var lock = LockService.getScriptLock();
   try { lock.waitLock(10000); } catch (x) { throw fail_('BUSY'); } // first-time binding must not race
   try {
@@ -365,13 +380,15 @@ function authorize_(ident) {
 
     if (bindNow) sh.getRange(match.i + 1, col.GoogleSub + 1).setNumberFormat('@').setValue(ident.sub);
 
-    return {
+    var user = {
       email: ident.email,
       sub: ident.sub,
       role: match.role,
       employeeId: match.role === 'EMPLOYEE' ? match.employeeId : '',
       suspensionEnforced: enforceAccess
     };
+    cache.put(authzKey, JSON.stringify({ u: user, exp: Date.now() + AUTHZ_TTL_SECONDS * 1000 }), AUTHZ_TTL_SECONDS);
+    return user;
   } finally {
     lock.releaseLock();
   }

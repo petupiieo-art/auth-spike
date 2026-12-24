@@ -96,7 +96,7 @@ function makeCtx(sheetsInit, props, opts) {
     Session: { getActiveUser: () => ({ getEmail: () => '' }) }
   });
   vm.runInContext(SRC, ctx);
-  return { ctx, sheets, written, cache };
+  return { ctx, sheets, written, cache, clock };
 }
 
 // ---- Fail fast if the backend under test is not the expected revision ----
@@ -112,8 +112,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '0ed5be245c9435cf3b6a5345bf9ad19f98addcacec10eeca1bacd5b62e8a9a48';
-const EXPECTED_VERSION = 'auth-spike-r7';
+const EXPECTED_SHA = 'd178e9b3eeee91b936f6f827c0f714be0f12c40f0e2fb9e743f35533f40560a9';
+const EXPECTED_VERSION = 'auth-spike-r8';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -170,6 +170,9 @@ function raw(e, contents) { // same name-to-JWT mapping as call(), for tests tha
   return JSON.parse(e.ctx.doPost(body === undefined ? {} : { postData: { contents: body } }).text);
 }
 const code = r => r.ok ? 'OK' : r.error.code;
+// The authorization cache is 10 seconds by design, so a test that edits the sheet advances the clock past it,
+// exactly like a person clicking again after a few seconds.
+const pastAuthzWindow = e => { e.clock.t += 11 * 1000; return e; };
 const cacheKey = tok => 'tok:' + crypto.createHash('sha256').update(realToken(tok)).digest('hex');
 function throwsCode(fn) { try { fn(); return 'NO_THROW'; } catch (e) { return e.code || 'ERR:' + e.message; } }
 
@@ -231,8 +234,8 @@ t('after binding, a renamed Google email still works', () => { const e = env([AD
 t('same email, different Google account -> IDENTITY_MISMATCH', () => { const e = env([ADMIN(), EMP({ GoogleSub:'111' })]); return code(call(e, 'whoami', {}, 'tok-emp-other-sub')) === 'IDENTITY_MISMATCH'; });
 t('tampered GoogleSub cell -> IDENTITY_MISMATCH', () => code(call(env([ADMIN(), EMP({ GoogleSub:'112' })]), 'whoami', {}, 'tok-emp')) === 'IDENTITY_MISMATCH');
 t('unbound row with typo email -> NOT_AUTHORIZED', () => code(call(env([ADMIN(), EMP({ Email:'typo@gmail.com' })]), 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED');
-t('cleared GoogleSub with right email binds again', () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users[2][1] = ''; return code(call(e, 'whoami', {}, 'tok-emp')) === 'OK' && e.users[2][1] === '111'; });
-t('deleted row -> NOT_AUTHORIZED', () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); return code(call(e, 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED'; });
+t('cleared GoogleSub with right email binds again', () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users[2][1] = ''; pastAuthzWindow(e); return code(call(e, 'whoami', {}, 'tok-emp')) === 'OK' && e.users[2][1] === '111'; });
+t('deleted row -> NOT_AUTHORIZED', () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); pastAuthzWindow(e); return code(call(e, 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED'; });
 t('stranger -> NOT_AUTHORIZED', () => code(call(env([ADMIN(), EMP()]), 'whoami', {}, 'tok-stranger')) === 'NOT_AUTHORIZED');
 
 G('5 Employee A/B isolation');
@@ -318,7 +321,7 @@ t('missing GOOGLE_CLIENT_ID property', () => { const e = makeCtx({ Users: [H.sli
 G('11 Phase 1B closeout: T12 deleted row, T15 expiry replay, B2 typo email');
 
 // ---- T12: the guide's "delete Gmail 2's whole row, click whoami -> NOT_AUTHORIZED" ----
-const t12 = () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); return e; };
+const t12 = () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); pastAuthzWindow(e); return e; };
 t('T12: deleting the signed-in row answers NOT_AUTHORIZED', () => code(call(t12(), 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED');
 t('T12: it is NOT_AUTHORIZED and never USER_CONFIG_ERROR', () => {
   const c = code(call(t12(), 'whoami', {}, 'tok-emp')); return c === 'NOT_AUTHORIZED' && c !== 'USER_CONFIG_ERROR'; });
@@ -377,6 +380,24 @@ t('B2: fixing the email lets the same token bind and work, so the typo was the c
   const r = call(e, 'whoami', {}, 'tok-emp');
   return r.ok && r.data.employeeId === 'EMP-A' && e.users[2][H.indexOf('GoogleSub')] === '111'; });
 t('B2: the typo row never authorizes anyone else', () => code(call(b2(), 'whoami', {}, 'tok-stranger')) === 'NOT_AUTHORIZED');
+
+t('the authorization cache lasts 10 seconds: an edit lands within the window and not before', () => {
+  const e = env([ADMIN(), EMP()]);
+  const before = call(e, 'whoami', {}, 'tok-emp').data.role;          // EMPLOYEE, and now cached
+  e.users[2][H.indexOf('Role')] = 'ADMIN';                            // the admin changes the sheet
+  const inside = call(e, 'whoami', {}, 'tok-emp').data.role;          // still cached: within the 10 seconds
+  e.clock.t += 11 * 1000;                                             // eleven seconds later
+  const after = call(e, 'whoami', {}, 'tok-emp').data.role;           // re-read from the sheet
+  return before === 'EMPLOYEE' && inside === 'EMPLOYEE' && after === 'ADMIN'; });
+t('a configuration fault is reported as soon as the window closes, and is never itself cached', () => {
+  const e = env([ADMIN(), EMP()]);
+  call(e, 'whoami', {}, 'tok-emp');
+  e.users.push(EMP());                                                // duplicate email -> config fault
+  const inside = code(call(e, 'whoami', {}, 'tok-emp'));              // the 10-second window still applies
+  pastAuthzWindow(e);
+  const first = code(call(e, 'whoami', {}, 'tok-emp'));
+  const second = code(call(e, 'whoami', {}, 'tok-emp'));              // and it keeps being reported
+  return inside === 'OK' && first === 'USER_CONFIG_ERROR' && second === 'USER_CONFIG_ERROR'; });
 
 // ---- The three codes must stay distinct: none of them may swap with another ----
 t('closeout: each failure keeps its own code and none of them swap', () => {
