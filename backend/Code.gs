@@ -1,5 +1,5 @@
 /**
- * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 4.
+ * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 6.
  *
  * Deploy as web app: Execute as = Me, Who has access = Anyone.
  * Required Script Property: GOOGLE_CLIENT_ID  (your OAuth Web client ID).
@@ -22,6 +22,9 @@
  *   OAuth client ID, token not expired, email_verified is true, and sub is present. Verified results are cached
  *   for at most 5 minutes (keyed by a hash of the token). Authorization is re-read from the sheet on EVERY request.
  *   Google documents tokeninfo as a debugging endpoint; verifying signatures locally is a Phase 1B decision.
+ *   An expired token is answered with INVALID_TOKEN, never a separate expiry code: Google's tokeninfo returns
+ *   400 error=invalid_token for expired AND for revoked tokens (OpenID Connect reference, error codes table), so
+ *   the reason for the rejection is not available to this script. Any authentication failure means re-authenticate.
  *
  * STATUS CONCEPTS (kept completely separate)
  *   EmploymentStatus ACTIVE | INACTIVE : administrative label for the Admin only. NEVER read by any access
@@ -32,11 +35,13 @@
  *
  * FAIL CLOSED
  *   A duplicate Email or GoogleSub anywhere in Users makes every request fail with USER_CONFIG_ERROR until fixed.
+ *   A Users or Clients_Canary sheet that is missing, or has no header row, is USER_CONFIG_ERROR too: a broken
+ *   configuration is never a crash and never a per-user answer.
  *
  * Throwaway test code: no business logic, no real data.
  */
 
-var CODE_VERSION = 'auth-spike-r4';
+var CODE_VERSION = 'auth-spike-r6';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -172,8 +177,11 @@ function verifyIdToken_(token) {
   var okEmail = p.email_verified === true || p.email_verified === 'true';
   if (p.aud !== clientId || !okIssuer || !okEmail || !p.sub || !p.email) throw fail_('INVALID_TOKEN');
 
+  // Defence in depth: Google already refuses an expired token with 400 invalid_token, so this check only fires
+  // if tokeninfo ever answers 200 for an expired token. It reports INVALID_TOKEN like every other rejection,
+  // because expiry and revocation are the same answer from Google and there is no honest separate code for it.
   var exp = Number(p.exp);
-  if (!(exp * 1000 > Date.now())) throw fail_('TOKEN_EXPIRED');
+  if (!(exp * 1000 > Date.now())) throw fail_('INVALID_TOKEN');
 
   var ident = { sub: String(p.sub), email: String(p.email).toLowerCase(), exp: exp };
   var ttl = Math.min(300, Math.floor(exp - Date.now() / 1000));
@@ -195,6 +203,7 @@ function authorize_(ident) {
     var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_USERS);
     if (!sh) throw fail_('USER_CONFIG_ERROR');
     var rows = sh.getDataRange().getValues();
+    if (!rows.length || !rows[0]) throw fail_('USER_CONFIG_ERROR'); // no header row at all: config fault, not a crash
 
     // Schema: exactly the approved columns; the old generic "Status" column is refused.
     var h = rows[0].map(function (x) { return String(x).trim(); });
@@ -307,7 +316,9 @@ function route_(action, payload, user) {
 /* ---------- helpers ---------- */
 
 function clients_() {
-  var rows = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CLIENTS).getDataRange().getValues();
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CLIENTS);
+  if (!sh) throw fail_('USER_CONFIG_ERROR'); // a missing canary sheet is a configuration fault, not a crash
+  var rows = sh.getDataRange().getValues();
   var h = rows[0];
   return rows.slice(1).map(function (r) {
     var o = {};
