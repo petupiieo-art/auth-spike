@@ -47,7 +47,17 @@
 - New tests: the window expires and the sheet is re-read; inside the window the previous answer stands; a
   configuration fault is reported as soon as the window closes and is never cached itself.
 
-**Deployment note:** `CODE_VERSION` is now `auth-spike-r8`, sha256
+**Response note corrected (Revision 9).**
+
+- The `note` field next to `activeUserEmail` said "Empty = Apps Script cannot identify this caller natively".
+  That was wrong, and it is the same wording that produced the T18 conclusion. What is true, measured:
+  a top-level navigation in a signed-in browser returns the caller's address, while a cross-origin `fetch()`
+  from another site always returns an empty string. So the field is evidence only for a page load, and it can
+  never be the authorization input.
+- `CODE_VERSION` is `auth-spike-r9`, sha256
+  `72813391ab8aff090faec665e535484c79cac15ccd075d4200dcb4e8a8724175`.
+
+**Deployment note (superseded):** `CODE_VERSION` was `auth-spike-r8`, sha256
 `d178e9b3eeee91b936f6f827c0f714be0f12c40f0e2fb9e743f35533f40560a9`, and it supersedes r7 below. The live
 deployment keeps serving `auth-spike-r4` until Code.gs is pasted into the editor and redeployed.
 

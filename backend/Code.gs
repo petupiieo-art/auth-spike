@@ -44,7 +44,7 @@
  * Throwaway test code: no business logic, no real data.
  */
 
-var CODE_VERSION = 'auth-spike-r8';
+var CODE_VERSION = 'auth-spike-r9';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -116,7 +116,7 @@ function doGet() {
     data: {
       version: CODE_VERSION,
       activeUserEmail: Session.getActiveUser().getEmail(),
-      note: 'Empty = Apps Script cannot identify this caller natively.'
+      note: 'Populated only for a top-level navigation by a signed-in user; always empty for a cross-origin fetch, so it is never the authorization input.'
     }
   });
 }
