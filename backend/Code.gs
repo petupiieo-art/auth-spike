@@ -1,5 +1,5 @@
 /**
- * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 6.
+ * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 8.
  *
  * Deploy as web app: Execute as = Me, Who has access = Anyone.
  * Required Script Property: GOOGLE_CLIENT_ID  (your OAuth Web client ID).
@@ -16,15 +16,18 @@
  *     used to find the user.
  *   - Role and EmployeeID come ONLY from the Users sheet. Nothing the browser sends is trusted for identity.
  *
- * TOKEN VALIDATION (prototype)
- *   Signature verification is DELEGATED to Google's tokeninfo endpoint; this script does not verify the JWT
- *   signature itself. After Google accepts the token, this script checks: issuer is Google, audience equals our
- *   OAuth client ID, token not expired, email_verified is true, and sub is present. Verified results are cached
- *   for at most 5 minutes (keyed by a hash of the token). Authorization is re-read from the sheet on EVERY request.
- *   Google documents tokeninfo as a debugging endpoint; verifying signatures locally is a Phase 1B decision.
- *   An expired token is answered with INVALID_TOKEN, never a separate expiry code: Google's tokeninfo returns
- *   400 error=invalid_token for expired AND for revoked tokens (OpenID Connect reference, error codes table), so
- *   the reason for the rejection is not available to this script. Any authentication failure means re-authenticate.
+ * TOKEN VALIDATION
+ *   The ID token's signature is verified IN THIS SCRIPT against Google's published keys (JWKS), cached for up to
+ *   6 hours. There is no per-request call to Google, so an unauthenticated caller cannot spend the script's daily
+ *   URL Fetch quota: the only outbound call left is a key refresh, at most a few times a day. Rejected tokens are
+ *   remembered for 60 seconds, so a flood of the same bad token costs one cache read instead of a verification.
+ *   After the signature: issuer is Google, audience equals our OAuth client ID, email_verified is true, sub and
+ *   email are present, and the token is not expired. Authorization is re-read from the sheet at most every
+ *   10 seconds (AUTHZ_TTL_SECONDS): an edit to the Users sheet takes effect within 10 seconds, not instantly.
+ *   If Google's keys are unreachable and none are cached, the request is refused with AUTH_UNAVAILABLE: we fail
+ *   closed, and we say it is our dependency that is down rather than blaming the caller's token.
+ *   An expired token is answered with INVALID_TOKEN, never a separate expiry code: expiry and revocation are the
+ *   same answer from Google's keys, and the caller's only correct reaction to either is to sign in again.
  *
  * STATUS CONCEPTS (kept completely separate)
  *   EmploymentStatus ACTIVE | INACTIVE : administrative label for the Admin only. NEVER read by any access
@@ -41,11 +44,17 @@
  * Throwaway test code: no business logic, no real data.
  */
 
-var CODE_VERSION = 'auth-spike-r6';
+var CODE_VERSION = 'auth-spike-r9';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
 var ROLES = ['ADMIN', 'EMPLOYEE'];
+var JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+var JWKS_CACHE_KEY = 'google_jwks_v1';
+var JWKS_TTL_SECONDS = 21600;      // CacheService's maximum: 6 hours
+var NEGATIVE_CACHE_SECONDS = 60;   // how long a rejected token stays rejected without re-checking
+var IDENTITY_TTL_SECONDS = 300;    // how long a verified identity is reused
+var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet edit lands within 10 seconds
 
 // Default-deny policy: an action not listed here does not exist; a role not listed for an action is refused.
 var POLICY = {
@@ -87,8 +96,8 @@ function setupSpike() {
     ['CLI-B2', 'EMP-B', 'CANARY-B-Basma']
   ]);
 
-  // Triggers the one-time permission prompt for outbound requests.
-  UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=x', { muteHttpExceptions: true });
+  // Triggers the one-time permission prompt for outbound requests (the key set is the only outbound call left).
+  UrlFetchApp.fetch(JWKS_URL, { muteHttpExceptions: true });
   Logger.log('Setup done (' + CODE_VERSION + '). Now edit the Users sheet and set GOOGLE_CLIENT_ID in Script Properties.');
 }
 
@@ -107,12 +116,13 @@ function doGet() {
     data: {
       version: CODE_VERSION,
       activeUserEmail: Session.getActiveUser().getEmail(),
-      note: 'Empty = Apps Script cannot identify this caller natively.'
+      note: 'Populated only for a top-level navigation by a signed-in user; always empty for a cross-origin fetch, so it is never the authorization input.'
     }
   });
 }
 
 function doPost(e) {
+  var t0 = Date.now();
   var reqId = null;
   try {
     // 1. Validate the request before touching any property of it.
@@ -126,14 +136,20 @@ function doPost(e) {
 
     // 2. Authenticate, then authorize. Only idToken is read for identity.
     var ident = verifyIdToken_(req.idToken);
+    var tVerify = Date.now();
     var user = authorize_(ident);        // invalid roles never get past this line
+    var tAuthz = Date.now();
 
     // 3. Route (default deny).
     var data = route_(req.action, payload, user);
+    // Timing marks, so the cost of each stage is measured rather than guessed. They never enter the response.
+    console.log('t ' + req.action + ' verify=' + (tVerify - t0) + 'ms authz=' + (tAuthz - tVerify)
+      + 'ms total=' + (Date.now() - t0) + 'ms');
     return json_({ ok: true, requestId: reqId, data: data });
   } catch (err) {
     var code = (err && err.code) ? err.code : 'SERVER_ERROR';
     if (code === 'SERVER_ERROR') console.error(err);
+    console.log('t ' + (reqId ? 'request' : 'request') + ' failed=' + code + ' total=' + (Date.now() - t0) + 'ms');
     return json_({ ok: false, requestId: reqId, error: { code: code } });
   }
 }
@@ -161,32 +177,126 @@ function verifyIdToken_(token) {
     var c = JSON.parse(hit);
     if (c.exp * 1000 > Date.now()) return c;
   }
+  // A token this script already rejected stays rejected from memory: repeating the same bad request costs one
+  // cache read and never reaches the signature check. That is what makes a flood cheaper, not more expensive.
+  if (cache.get('bad:' + key)) throw fail_('INVALID_TOKEN');
+
+  var claims;
+  try {
+    claims = verifyJwt_(token);
+  } catch (err) {
+    if (err && err.code === 'INVALID_TOKEN') cache.put('bad:' + key, '1', NEGATIVE_CACHE_SECONDS);
+    throw err;
+  }
 
   var clientId = PropertiesService.getScriptProperties().getProperty('GOOGLE_CLIENT_ID');
   if (!clientId) throw fail_('SERVER_NOT_CONFIGURED');
 
-  // Signature verification happens at Google; a non-200 answer means the token is not valid.
-  var res = UrlFetchApp.fetch(
-    'https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token),
-    { muteHttpExceptions: true }
-  );
-  if (res.getResponseCode() !== 200) throw fail_('INVALID_TOKEN');
+  var okIssuer = claims.iss === 'accounts.google.com' || claims.iss === 'https://accounts.google.com';
+  var okEmail = claims.email_verified === true || claims.email_verified === 'true';
+  if (claims.aud !== clientId || !okIssuer || !okEmail || !claims.sub || !claims.email) throw fail_('INVALID_TOKEN');
 
-  var p = JSON.parse(res.getContentText());
-  var okIssuer = p.iss === 'accounts.google.com' || p.iss === 'https://accounts.google.com';
-  var okEmail = p.email_verified === true || p.email_verified === 'true';
-  if (p.aud !== clientId || !okIssuer || !okEmail || !p.sub || !p.email) throw fail_('INVALID_TOKEN');
-
-  // Defence in depth: Google already refuses an expired token with 400 invalid_token, so this check only fires
-  // if tokeninfo ever answers 200 for an expired token. It reports INVALID_TOKEN like every other rejection,
-  // because expiry and revocation are the same answer from Google and there is no honest separate code for it.
-  var exp = Number(p.exp);
+  var exp = Number(claims.exp);
   if (!(exp * 1000 > Date.now())) throw fail_('INVALID_TOKEN');
 
-  var ident = { sub: String(p.sub), email: String(p.email).toLowerCase(), exp: exp };
-  var ttl = Math.min(300, Math.floor(exp - Date.now() / 1000));
+  var ident = { sub: String(claims.sub), email: String(claims.email).toLowerCase(), exp: exp };
+  var ttl = Math.min(IDENTITY_TTL_SECONDS, Math.floor(exp - Date.now() / 1000));
   if (ttl > 0) cache.put(key, JSON.stringify(ident), ttl);
   return ident;
+}
+
+// Signature verification, locally, against Google's published keys. No call to Google per request: the keys are
+// fetched once and cached, so an unauthenticated caller cannot spend the script's daily URL Fetch quota.
+function verifyJwt_(token) {
+  var parts = String(token).split('.');
+  if (parts.length !== 3) throw fail_('INVALID_TOKEN');
+  var header, claims;
+  try {
+    header = JSON.parse(b64uToText_(parts[0]));
+    claims = JSON.parse(b64uToText_(parts[1]));
+  } catch (x) { throw fail_('INVALID_TOKEN'); }
+  if (!header || header.alg !== 'RS256') throw fail_('INVALID_TOKEN'); // refuses "none" and HMAC tokens
+  if (!header.kid || typeof header.kid !== 'string') throw fail_('INVALID_TOKEN');
+  var key = jwksKey_(header.kid);
+  if (!key) throw fail_('INVALID_TOKEN');
+  if (!rs256Verify_(key.n, key.e, parts[2], parts[0] + '.' + parts[1])) throw fail_('INVALID_TOKEN');
+  return claims;
+}
+
+// Google's public keys, cached for up to 6 hours. Keys unreachable and nothing cached is AUTH_UNAVAILABLE: we fail
+// closed, but we say the dependency is down instead of blaming the caller's token.
+function jwksKey_(kid) {
+  var cache = CacheService.getScriptCache();
+  var keys = null;
+  var raw = cache.get(JWKS_CACHE_KEY);
+  if (raw) { try { keys = JSON.parse(raw).keys; } catch (x) { keys = null; } }
+  if (!keys || !keys.length) keys = fetchJwks_();
+  var found = null;
+  for (var i = 0; i < keys.length; i++) if (keys[i] && keys[i].kid === kid) found = keys[i];
+  if (!found) {                        // the key may have rotated: refetch once, then give up
+    keys = fetchJwks_();
+    for (var j = 0; j < keys.length; j++) if (keys[j] && keys[j].kid === kid) found = keys[j];
+  }
+  return found;
+}
+
+function fetchJwks_() {
+  var res = UrlFetchApp.fetch(JWKS_URL, { muteHttpExceptions: true });
+  if (!res || res.getResponseCode() !== 200) throw fail_('AUTH_UNAVAILABLE');
+  var body;
+  try { body = JSON.parse(res.getContentText()); } catch (x) { throw fail_('AUTH_UNAVAILABLE'); }
+  if (!body || !body.keys || !body.keys.length) throw fail_('AUTH_UNAVAILABLE');
+  CacheService.getScriptCache().put(JWKS_CACHE_KEY, JSON.stringify({ keys: body.keys }), JWKS_TTL_SECONDS);
+  return body.keys;
+}
+
+// RS256 (RSASSA-PKCS1-v1_5 with SHA-256) verification, built on BigInt. Apps Script has no RSA primitive of its
+// own, and this is small enough to audit instead of vendoring a whole crypto library into the project.
+function rs256Verify_(nB64u, eB64u, sigB64u, signingInput) {
+  var n = BigInt('0x' + bytesToHex_(b64uToBytes_(nB64u)));
+  var e = BigInt('0x' + bytesToHex_(b64uToBytes_(eB64u)));
+  var s = BigInt('0x' + bytesToHex_(b64uToBytes_(sigB64u)));
+  if (n <= BigInt(0) || s >= n) return false;
+  var k = Math.ceil(n.toString(16).length / 2);           // modulus length in bytes
+  var em = modPow_(s, e, n).toString(16);
+  if (em.length > 2 * k) return false;
+  while (em.length < 2 * k) em = '0' + em;
+  var digestInfo = '3031300d060960864801650304020105000420' + sha256_(signingInput);
+  var ps = k - 3 - (digestInfo.length / 2);
+  if (ps < 8) return false;                               // RFC 8017 wants at least 8 bytes of padding
+  return em === '0001' + repeat_('ff', ps) + '00' + digestInfo;
+}
+
+function modPow_(base, exp, mod) {
+  var r = BigInt(1), b = base % mod, e = exp, two = BigInt(2);
+  while (e > BigInt(0)) {
+    if (e % two === BigInt(1)) r = (r * b) % mod;
+    b = (b * b) % mod;
+    e = e / two;
+  }
+  return r;
+}
+
+function b64uToBytes_(s) {
+  var t = String(s).replace(/-/g, '+').replace(/_/g, '/');
+  while (t.length % 4) t += '=';
+  return Utilities.base64Decode(t);
+}
+
+function b64uToText_(s) {
+  return Utilities.newBlob(b64uToBytes_(s)).getDataAsString();
+}
+
+function bytesToHex_(bytes) {
+  var out = '';
+  for (var i = 0; i < bytes.length; i++) out += ('0' + ((bytes[i] & 0xff)).toString(16)).slice(-2);
+  return out;
+}
+
+function repeat_(s, n) {
+  var out = '';
+  for (var i = 0; i < n; i++) out += s;
+  return out;
 }
 
 /* ---------- AUTHORIZATION: identity by sub, role from the Users sheet, default deny ---------- */
@@ -195,8 +305,21 @@ function accessStatusEnforced_() { // Option B switch. Anything other than the e
   return PropertiesService.getScriptProperties().getProperty('ENABLE_ACCESS_STATUS') === 'true';
 }
 
+// AUTHORIZATION CACHE: an authorization result is reused for at most 10 seconds (AUTHZ_TTL_SECONDS), so an edit
+// to the Users sheet takes effect within 10 seconds rather than on the next request. The guarantee is 10 seconds,
+// not "immediately", and the expiry is stored with the entry so it holds even if the cache keeps it longer.
+// Only successful authorizations are cached: a configuration fault must be seen on the very next request.
 function authorize_(ident) {
   var enforceAccess = accessStatusEnforced_();
+  var cache = CacheService.getScriptCache();
+  var authzKey = 'authz:' + sha256_(ident.sub + '|' + ident.email + '|' + (enforceAccess ? 'b' : 'a'));
+  var cached = cache.get(authzKey);
+  if (cached) {
+    try {
+      var entry = JSON.parse(cached);
+      if (entry && entry.u && entry.exp > Date.now()) return entry.u;
+    } catch (x) { /* a corrupt entry is simply ignored and recomputed */ }
+  }
   var lock = LockService.getScriptLock();
   try { lock.waitLock(10000); } catch (x) { throw fail_('BUSY'); } // first-time binding must not race
   try {
@@ -257,13 +380,15 @@ function authorize_(ident) {
 
     if (bindNow) sh.getRange(match.i + 1, col.GoogleSub + 1).setNumberFormat('@').setValue(ident.sub);
 
-    return {
+    var user = {
       email: ident.email,
       sub: ident.sub,
       role: match.role,
       employeeId: match.role === 'EMPLOYEE' ? match.employeeId : '',
       suspensionEnforced: enforceAccess
     };
+    cache.put(authzKey, JSON.stringify({ u: user, exp: Date.now() + AUTHZ_TTL_SECONDS * 1000 }), AUTHZ_TTL_SECONDS);
+    return user;
   } finally {
     lock.releaseLock();
   }

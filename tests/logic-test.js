@@ -1,7 +1,7 @@
 // Offline logic test for backend/Code.gs (Apps Script services are mocked).
 // Run from the repository root:   node tests/logic-test.js
-// It tests authorization and routing logic only. It does NOT test Google sign-in, tokeninfo, CORS, spreadsheet
-// sharing or phones; those are the manual tests in the guide.
+// It tests authorization, routing and the local ID-token verification only. It does NOT test the real Google
+// sign-in, CORS, spreadsheet sharing or phones; those are the manual tests in the guide.
 const fs = require('fs'), vm = require('vm'), crypto = require('crypto'), path = require('path');
 const CODE_PATH = path.join(__dirname, '..', 'backend', 'Code.gs');
 const SRC = fs.readFileSync(CODE_PATH, 'utf8');
@@ -9,18 +9,44 @@ const SHA = crypto.createHash('sha256').update(SRC).digest('hex');
 const EXPECTED_HEADERS = ['Email','GoogleSub','Role','EmployeeID','EmploymentStatus','AccessStatus'];
 const now = () => Math.floor(Date.now() / 1000);
 const tk = o => Object.assign({ aud:'CID', iss:'accounts.google.com', email_verified:'true', exp: now()+3000 }, o);
+
+// ---- A real RSA key pair stands in for Google's signing keys, so the signature path is exercised, not mocked ----
+const TEST_KEYS = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const OTHER_KEYS = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const TEST_KID = 'test-kid-1';
+const TEST_JWK = TEST_KEYS.publicKey.export({ format: 'jwk' });
+const JWKS_BODY = { keys: [{ kty:'RSA', alg:'RS256', use:'sig', kid: TEST_KID, n: TEST_JWK.n, e: TEST_JWK.e }] };
+const b64u = buf => Buffer.from(buf).toString('base64').replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+function jwt(claims, opts) {
+  opts = opts || {};
+  const header = opts.header || { alg: 'RS256', kid: opts.kid || TEST_KID, typ: 'JWT' };
+  const h = b64u(Buffer.from(JSON.stringify(header)));
+  const p = b64u(Buffer.from(JSON.stringify(claims)));
+  const sig = opts.noSig ? Buffer.alloc(0) : crypto.sign('RSA-SHA256', Buffer.from(h + '.' + p), opts.key || TEST_KEYS.privateKey);
+  return h + '.' + p + '.' + b64u(sig);
+}
 const TOKENS = {
-  'tok-admin': tk({ sub:'900', email:'gmail1@gmail.com' }),
-  'tok-emp': tk({ sub:'111', email:'gmail2@gmail.com' }),
-  'tok-emp-renamed': tk({ sub:'111', email:'gmail2-renamed@gmail.com' }),
-  'tok-emp-other-sub': tk({ sub:'222', email:'gmail2@gmail.com' }),
-  'tok-stranger': tk({ sub:'333', email:'stranger@gmail.com' }),
-  'tok-wrong-aud': tk({ aud:'OTHER', sub:'111', email:'gmail2@gmail.com' }),
-  'tok-wrong-iss': tk({ iss:'evil.example.com', sub:'111', email:'gmail2@gmail.com' }),
-  'tok-expired': tk({ exp: now()-10, sub:'111', email:'gmail2@gmail.com' }),
-  'tok-unverified': tk({ email_verified:'false', sub:'111', email:'gmail2@gmail.com' }),
-  'tok-no-sub': tk({ sub:'', email:'gmail2@gmail.com' })
+  'tok-admin': jwt(tk({ sub:'900', email:'gmail1@gmail.com' })),
+  'tok-emp': jwt(tk({ sub:'111', email:'gmail2@gmail.com' })),
+  'tok-emp-renamed': jwt(tk({ sub:'111', email:'gmail2-renamed@gmail.com' })),
+  'tok-emp-other-sub': jwt(tk({ sub:'222', email:'gmail2@gmail.com' })),
+  'tok-stranger': jwt(tk({ sub:'333', email:'stranger@gmail.com' })),
+  'tok-wrong-aud': jwt(tk({ aud:'OTHER', sub:'111', email:'gmail2@gmail.com' })),
+  'tok-wrong-iss': jwt(tk({ iss:'evil.example.com', sub:'111', email:'gmail2@gmail.com' })),
+  'tok-expired': jwt(tk({ exp: now()-10, sub:'111', email:'gmail2@gmail.com' })),
+  'tok-expired-at-google': jwt(tk({ exp: now()-3600, sub:'111', email:'gmail2@gmail.com' })),
+  'tok-unverified': jwt(tk({ email_verified:'false', sub:'111', email:'gmail2@gmail.com' })),
+  'tok-no-sub': jwt(tk({ sub:'', email:'gmail2@gmail.com' })),
+  'tok-signed-by-someone-else': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { key: OTHER_KEYS.privateKey }),
+  'tok-unknown-kid': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { kid: 'a-kid-google-never-published' }),
+  'tok-alg-none': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'none', kid: TEST_KID }, noSig: true }),
+  'tok-alg-hs256': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'HS256', kid: TEST_KID } }),
+  'tok-no-kid': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'RS256', typ:'JWT' } })
 };
+// A valid token with one character of its signature changed.
+TOKENS['tok-tampered'] = (() => { const t = TOKENS['tok-emp']; const i = t.length - 2;
+  return t.slice(0, i) + (t[i] === 'A' ? 'B' : 'A') + t.slice(i + 1); })();
+const realToken = name => TOKENS[name] || name;
 
 // The backend reads the clock only through Date.now(), so a test can move that clock instead of waiting 65
 // real minutes to prove what an expired token replay does.
@@ -44,7 +70,7 @@ function makeCtx(sheetsInit, props, opts) {
   const wrapped = {};
   Object.keys(sheets).forEach(n => { wrapped[n] = sheetFromRows(sheets[n]); });
   const ctx = vm.createContext({
-    console, JSON, Math, Date: clockDate(clock), Number, String, Object, Array, Error,
+    console, JSON, Math, Date: clockDate(clock), Number, String, Object, Array, Error, BigInt,
     Logger: { log() {} },
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({ getSheetByName: n => wrapped[n], insertSheet: n => newSheet(n) }),
@@ -53,19 +79,24 @@ function makeCtx(sheetsInit, props, opts) {
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
     CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; } }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ GOOGLE_CLIENT_ID: 'CID', ...props })[k] || null }) },
-    UrlFetchApp: { fetch: url => { const t = decodeURIComponent(String(url).split('id_token=')[1]);
-      // Google's real answer for an expired token is HTTP 400 with error=invalid_token, not a 200 with a past exp.
-      if (t === 'tok-expired-at-google') return { getResponseCode: () => 400,
-        getContentText: () => JSON.stringify({ error: 'invalid_token', error_description: 'Invalid Value' }) };
-      return TOKENS[t] ? { getResponseCode: () => 200, getContentText: () => JSON.stringify(TOKENS[t]) }
-                       : { getResponseCode: () => 400, getContentText: () => '{}' }; } },
+    // Google's key set is served from here; every other URL is a failure, so any leftover call to Google would show up.
+    UrlFetchApp: { fetch: url => {
+      if (String(url).indexOf('oauth2/v3/certs') !== -1) {
+        if (opts.jwksFail) return { getResponseCode: () => 500, getContentText: () => 'unavailable' };
+        if (opts.jwksEmpty) return { getResponseCode: () => 200, getContentText: () => '{"keys":[]}' };
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify(JWKS_BODY) };
+      }
+      return { getResponseCode: () => 404, getContentText: () => '{}' };
+    } },
     Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
-      computeDigest: (a, s) => Array.from(crypto.createHash('sha256').update(s).digest()).map(b => b > 127 ? b - 256 : b) },
+      computeDigest: (a, s) => Array.from(crypto.createHash('sha256').update(s).digest()).map(b => b > 127 ? b - 256 : b),
+      base64Decode: s => Array.from(Buffer.from(String(s), 'base64')).map(b => b > 127 ? b - 256 : b),
+      newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes.map(b => b & 0xff)).toString('utf8') }) },
     ContentService: { MimeType: { JSON: 1 }, createTextOutput: s => ({ text: s, setMimeType() { return this; } }) },
     Session: { getActiveUser: () => ({ getEmail: () => '' }) }
   });
   vm.runInContext(SRC, ctx);
-  return { ctx, sheets, written, cache };
+  return { ctx, sheets, written, cache, clock };
 }
 
 // ---- Fail fast if the backend under test is not the expected revision ----
@@ -81,8 +112,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '66249578d2c40b961a0132c90b48c9eb713f7d1b3450d5f1943eb96534c33b23';
-const EXPECTED_VERSION = 'auth-spike-r6';
+const EXPECTED_SHA = '72813391ab8aff090faec665e535484c79cac15ccd075d4200dcb4e8a8724175';
+const EXPECTED_VERSION = 'auth-spike-r9';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -127,12 +158,22 @@ function env(userRows, props, headers, opts) { // returns { ctx, users, clients,
   e.users = users; return e;
 }
 function call(e, action, payload, token, extra) {
-  const body = JSON.stringify(Object.assign({}, extra || {}, { action, payload, requestId: 'r1', idToken: token }));
+  const body = JSON.stringify(Object.assign({}, extra || {}, { action, payload, requestId: 'r1', idToken: typeof token === 'string' ? realToken(token) : token }));
   return JSON.parse(e.ctx.doPost({ postData: { contents: body } }).text);
 }
-function raw(e, contents) { return JSON.parse(e.ctx.doPost(contents === undefined ? {} : { postData: { contents } }).text); }
+function raw(e, contents) { // same name-to-JWT mapping as call(), for tests that hand-build the body
+  let body = contents;
+  if (typeof body === 'string') {
+    try { const o = JSON.parse(body); if (o && typeof o.idToken === 'string') { o.idToken = realToken(o.idToken); body = JSON.stringify(o); } }
+    catch (x) { /* not JSON: leave it exactly as the test wrote it */ }
+  }
+  return JSON.parse(e.ctx.doPost(body === undefined ? {} : { postData: { contents: body } }).text);
+}
 const code = r => r.ok ? 'OK' : r.error.code;
-const cacheKey = tok => 'tok:' + crypto.createHash('sha256').update(tok).digest('hex');
+// The authorization cache is 10 seconds by design, so a test that edits the sheet advances the clock past it,
+// exactly like a person clicking again after a few seconds.
+const pastAuthzWindow = e => { e.clock.t += 11 * 1000; return e; };
+const cacheKey = tok => 'tok:' + crypto.createHash('sha256').update(realToken(tok)).digest('hex');
 function throwsCode(fn) { try { fn(); return 'NO_THROW'; } catch (e) { return e.code || 'ERR:' + e.message; } }
 
 // ======================= TESTS =======================
@@ -193,8 +234,8 @@ t('after binding, a renamed Google email still works', () => { const e = env([AD
 t('same email, different Google account -> IDENTITY_MISMATCH', () => { const e = env([ADMIN(), EMP({ GoogleSub:'111' })]); return code(call(e, 'whoami', {}, 'tok-emp-other-sub')) === 'IDENTITY_MISMATCH'; });
 t('tampered GoogleSub cell -> IDENTITY_MISMATCH', () => code(call(env([ADMIN(), EMP({ GoogleSub:'112' })]), 'whoami', {}, 'tok-emp')) === 'IDENTITY_MISMATCH');
 t('unbound row with typo email -> NOT_AUTHORIZED', () => code(call(env([ADMIN(), EMP({ Email:'typo@gmail.com' })]), 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED');
-t('cleared GoogleSub with right email binds again', () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users[2][1] = ''; return code(call(e, 'whoami', {}, 'tok-emp')) === 'OK' && e.users[2][1] === '111'; });
-t('deleted row -> NOT_AUTHORIZED', () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); return code(call(e, 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED'; });
+t('cleared GoogleSub with right email binds again', () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users[2][1] = ''; pastAuthzWindow(e); return code(call(e, 'whoami', {}, 'tok-emp')) === 'OK' && e.users[2][1] === '111'; });
+t('deleted row -> NOT_AUTHORIZED', () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); pastAuthzWindow(e); return code(call(e, 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED'; });
 t('stranger -> NOT_AUTHORIZED', () => code(call(env([ADMIN(), EMP()]), 'whoami', {}, 'tok-stranger')) === 'NOT_AUTHORIZED');
 
 G('5 Employee A/B isolation');
@@ -264,14 +305,14 @@ t('payload __proto__ key is dropped and cannot elevate', () => {
 t('normalizePayload_ returns a plain object', () => { const o = probe.ctx.normalizePayload_([1]); return Object.getPrototypeOf(o) === Object.prototype || Object.getPrototypeOf(o).constructor !== undefined && Object.keys(o).length === 0; });
 t('invalid role never reaches a business endpoint even with a valid action', () => code(call(env([ADMIN(), EMP({ Role:'GUEST' })]), 'getClient', { clientId:'CLI-B1' }, 'tok-emp')) === 'ROLE_INVALID');
 
-G('10 Token validation (tokeninfo is mocked; the real check is your manual test)');
+G('10 Token claims (the signature itself is exercised in group 12)');
 t('no token', () => code(call(E0(), 'whoami', {}, null)) === 'NO_TOKEN');
 t('non-string token', () => code(call(E0(), 'whoami', {}, 12345)) === 'NO_TOKEN');
 t('garbage token', () => code(call(E0(), 'whoami', {}, 'garbage')) === 'INVALID_TOKEN');
 t('wrong audience', () => code(call(E0(), 'whoami', {}, 'tok-wrong-aud')) === 'INVALID_TOKEN');
 t('wrong issuer', () => code(call(E0(), 'whoami', {}, 'tok-wrong-iss')) === 'INVALID_TOKEN');
-t('expired token: tokeninfo answers 400 invalid_token -> INVALID_TOKEN', () => code(call(E0(), 'whoami', {}, 'tok-expired-at-google')) === 'INVALID_TOKEN');
-t('expired token: a 200 from tokeninfo with a past exp is still refused (defence in depth)', () => code(call(E0(), 'whoami', {}, 'tok-expired')) === 'INVALID_TOKEN');
+t('expired token -> INVALID_TOKEN', () => code(call(E0(), 'whoami', {}, 'tok-expired-at-google')) === 'INVALID_TOKEN');
+t('expired token, one second past its exp -> INVALID_TOKEN', () => code(call(E0(), 'whoami', {}, 'tok-expired')) === 'INVALID_TOKEN');
 t('expiry is never reported separately: Code.gs contains no TOKEN_EXPIRED path', () => SRC.indexOf('TOKEN_EXPIRED') === -1);
 t('unverified email', () => code(call(E0(), 'whoami', {}, 'tok-unverified')) === 'INVALID_TOKEN');
 t('missing sub', () => code(call(E0(), 'whoami', {}, 'tok-no-sub')) === 'INVALID_TOKEN');
@@ -280,7 +321,7 @@ t('missing GOOGLE_CLIENT_ID property', () => { const e = makeCtx({ Users: [H.sli
 G('11 Phase 1B closeout: T12 deleted row, T15 expiry replay, B2 typo email');
 
 // ---- T12: the guide's "delete Gmail 2's whole row, click whoami -> NOT_AUTHORIZED" ----
-const t12 = () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); return e; };
+const t12 = () => { const e = env([ADMIN(), EMP()]); call(e, 'whoami', {}, 'tok-emp'); e.users.splice(2, 1); pastAuthzWindow(e); return e; };
 t('T12: deleting the signed-in row answers NOT_AUTHORIZED', () => code(call(t12(), 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED');
 t('T12: it is NOT_AUTHORIZED and never USER_CONFIG_ERROR', () => {
   const c = code(call(t12(), 'whoami', {}, 'tok-emp')); return c === 'NOT_AUTHORIZED' && c !== 'USER_CONFIG_ERROR'; });
@@ -340,6 +381,24 @@ t('B2: fixing the email lets the same token bind and work, so the typo was the c
   return r.ok && r.data.employeeId === 'EMP-A' && e.users[2][H.indexOf('GoogleSub')] === '111'; });
 t('B2: the typo row never authorizes anyone else', () => code(call(b2(), 'whoami', {}, 'tok-stranger')) === 'NOT_AUTHORIZED');
 
+t('the authorization cache lasts 10 seconds: an edit lands within the window and not before', () => {
+  const e = env([ADMIN(), EMP()]);
+  const before = call(e, 'whoami', {}, 'tok-emp').data.role;          // EMPLOYEE, and now cached
+  e.users[2][H.indexOf('Role')] = 'ADMIN';                            // the admin changes the sheet
+  const inside = call(e, 'whoami', {}, 'tok-emp').data.role;          // still cached: within the 10 seconds
+  e.clock.t += 11 * 1000;                                             // eleven seconds later
+  const after = call(e, 'whoami', {}, 'tok-emp').data.role;           // re-read from the sheet
+  return before === 'EMPLOYEE' && inside === 'EMPLOYEE' && after === 'ADMIN'; });
+t('a configuration fault is reported as soon as the window closes, and is never itself cached', () => {
+  const e = env([ADMIN(), EMP()]);
+  call(e, 'whoami', {}, 'tok-emp');
+  e.users.push(EMP());                                                // duplicate email -> config fault
+  const inside = code(call(e, 'whoami', {}, 'tok-emp'));              // the 10-second window still applies
+  pastAuthzWindow(e);
+  const first = code(call(e, 'whoami', {}, 'tok-emp'));
+  const second = code(call(e, 'whoami', {}, 'tok-emp'));              // and it keeps being reported
+  return inside === 'OK' && first === 'USER_CONFIG_ERROR' && second === 'USER_CONFIG_ERROR'; });
+
 // ---- The three codes must stay distinct: none of them may swap with another ----
 t('closeout: each failure keeps its own code and none of them swap', () => {
   const seen = {
@@ -351,6 +410,48 @@ t('closeout: each failure keeps its own code and none of them swap', () => {
   };
   return seen.deletedRow === 'NOT_AUTHORIZED' && seen.typoEmail === 'NOT_AUTHORIZED'
     && seen.expired === 'INVALID_TOKEN' && seen.duplicate === 'USER_CONFIG_ERROR' && seen.headerless === 'USER_CONFIG_ERROR'; });
+
+G('12 Local signature verification (V-01)');
+t('a correctly signed token is accepted', () => code(call(E0(), 'whoami', {}, 'tok-emp')) === 'OK');
+t('a token signed by any other key is refused', () => code(call(E0(), 'whoami', {}, 'tok-signed-by-someone-else')) === 'INVALID_TOKEN');
+t('a token with one character of signature changed is refused', () => code(call(E0(), 'whoami', {}, 'tok-tampered')) === 'INVALID_TOKEN');
+t('alg "none" is refused, whatever the signature field holds', () => code(call(E0(), 'whoami', {}, 'tok-alg-none')) === 'INVALID_TOKEN');
+t('alg HS256 is refused (no algorithm confusion)', () => code(call(E0(), 'whoami', {}, 'tok-alg-hs256')) === 'INVALID_TOKEN');
+t('an unknown kid is refused', () => code(call(E0(), 'whoami', {}, 'tok-unknown-kid')) === 'INVALID_TOKEN');
+t('a token with no kid is refused', () => code(call(E0(), 'whoami', {}, 'tok-no-kid')) === 'INVALID_TOKEN');
+t('a token that is not three dot-separated parts is refused', () => ['a.b', 'a.b.c.d', 'not-a-jwt'].every(t => code(call(E0(), 'whoami', {}, t)) === 'INVALID_TOKEN'));
+t('Google keys unreachable and nothing cached -> AUTH_UNAVAILABLE, not a guess', () => {
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() }, {}, { jwksFail: true });
+  return code(call(e, 'whoami', {}, 'tok-emp')) === 'AUTH_UNAVAILABLE'; });
+t('an empty key set is AUTH_UNAVAILABLE too', () => {
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() }, {}, { jwksEmpty: true });
+  return code(call(e, 'whoami', {}, 'tok-emp')) === 'AUTH_UNAVAILABLE'; });
+t('cached keys keep working when Google is unreachable later', () => {
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() }, {});
+  const first = code(call(e, 'whoami', {}, 'tok-emp'));
+  e.ctx.UrlFetchApp.fetch = () => ({ getResponseCode: () => 500, getContentText: () => 'down' });
+  const second = code(call(e, 'whoami', {}, 'tok-emp-renamed'));
+  return first === 'OK' && second === 'OK'; });
+t('the keys are fetched once and then cached, not per request', () => {
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() }, {});
+  let calls = 0; const real = e.ctx.UrlFetchApp.fetch;
+  e.ctx.UrlFetchApp.fetch = u => { calls++; return real(u); };
+  call(e, 'whoami', {}, 'tok-emp'); call(e, 'whoami', {}, 'tok-emp-renamed'); call(e, 'whoami', {}, 'tok-stranger');
+  return calls === 1; });
+t('a rejected token is remembered, so the repeat never reaches the verifier', () => {
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() }, {});
+  let verifies = 0; const realVerify = e.ctx.verifyJwt_;
+  e.ctx.verifyJwt_ = t => { verifies++; return realVerify(t); };
+  const a = code(call(e, 'whoami', {}, 'tok-tampered'));
+  const b = code(call(e, 'whoami', {}, 'tok-tampered'));
+  return a === 'INVALID_TOKEN' && b === 'INVALID_TOKEN' && verifies === 1; });
+t('no request makes a tokeninfo call any more: the only outbound URL is the key set', () => {
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() }, {});
+  const seen = []; const real = e.ctx.UrlFetchApp.fetch;
+  e.ctx.UrlFetchApp.fetch = u => { seen.push(String(u)); return real(u); };
+  call(e, 'whoami', {}, 'tok-emp'); call(e, 'whoami', {}, 'garbage'); call(e, 'whoami', {}, 'tok-tampered');
+  return seen.length > 0 && seen.every(u => u.indexOf('oauth2/v3/certs') !== -1); });
+t('the backend source contains no tokeninfo call at all', () => SRC.indexOf('tokeninfo') === -1);
 
 // ---- Report ----
 console.log('\nResults by group:');

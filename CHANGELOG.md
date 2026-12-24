@@ -1,5 +1,70 @@
 # Auth prototype change log
 
+## Unreleased (branch fix/v01-local-token-verification)
+
+**V-01: the ID token is verified inside the script, so no request spends Google's quota (Revision 7).**
+
+- **What was wrong.** Every authenticated request called Google's tokeninfo endpoint. That call is the script's
+  only use of URL Fetch, capped at 20,000 calls a day, and the cache key is a hash of the token, so an
+  unauthenticated caller sending unique garbage tokens could spend the whole day's quota and lock everyone out.
+- **What it does now.** The token's RS256 signature is checked in the script against Google's published keys
+  (`https://www.googleapis.com/oauth2/v3/certs`), fetched once and cached for up to six hours. The only outbound
+  call left is a key refresh, at most a few times a day, and it happens whether or not anyone is attacking.
+- **No library was vendored.** Apps Script has no RSA primitive, so the verifier is a small RSASSA-PKCS1-v1_5
+  check built on BigInt, with SHA-256 from `Utilities.computeDigest`. It is about 40 lines and can be read in one
+  sitting, which is not true of a 340 KB crypto bundle in a project this size.
+- **Rejections are cheap and sticky.** `alg` must be RS256 (so `none` and HS256 are refused), `kid` must match a
+  published key, and a token that fails is remembered for 60 seconds: repeating the same bad request costs one
+  cache read and never reaches the verifier.
+- **Failing closed, honestly.** If Google's keys are unreachable and none are cached, the answer is
+  `AUTH_UNAVAILABLE`, not `INVALID_TOKEN`: the caller's token is not at fault and the difference matters when
+  reading logs.
+- **Measured, not guessed.** Live, before: a request with a tampered token took 1,513 ms and one with no token
+  1,173 ms, so the tokeninfo round trip cost roughly 0.34 s of every authenticated request. After: the local
+  check takes 0.29 ms per token in the harness, and the only outbound call is the cached key fetch. Timing marks
+  now print `verify=`, `authz=` and `total=` per request in the Apps Script log, so the next change is measured
+  the same way.
+- **Tests.** 212 checks in 12 groups. Group 12 signs real tokens with a real RSA key pair and covers: a valid
+  token, a token signed by another key, a tampered signature, `alg: none`, `alg: HS256`, an unknown `kid`, a
+  missing `kid`, a malformed token, keys unreachable with nothing cached, an empty key set, cached keys still
+  working while Google is down, one key fetch for many requests, one verification for a repeated bad token, and
+  that the backend source contains no tokeninfo call at all.
+
+**Authorization cache: an edit to the Users sheet lands within 10 seconds (Revision 8).**
+
+- `authorize_` now reuses a successful authorization for at most 10 seconds (`AUTHZ_TTL_SECONDS`), keyed by the
+  Google `sub` plus the email, so a normal request skips the sheet read and the script lock entirely.
+- **The guarantee is 10 seconds, not "immediately".** An edit to a role, an EmployeeID, a suspension or a deleted
+  row takes effect within 10 seconds. That includes a configuration fault: while a cached authorization is valid
+  the sheet is not read, so a duplicate row added mid-window is reported when the window closes.
+- Only successful authorizations are cached. Errors are never stored, so once the window closes a fault keeps
+  being reported on every request.
+- The expiry is stored inside the cached entry and checked on read, so the window holds even if the cache keeps
+  the entry longer than asked.
+- **Manual tests are affected.** In the guide, T10, T12 and T13 edit the Users sheet and click again; each of
+  those now needs a pause of about ten seconds between the edit and the click, or the click will legitimately
+  still see the previous authorization. T11 (EmploymentStatus) and T14 are unaffected.
+- New tests: the window expires and the sheet is re-read; inside the window the previous answer stands; a
+  configuration fault is reported as soon as the window closes and is never cached itself.
+
+**Response note corrected (Revision 9).**
+
+- The `note` field next to `activeUserEmail` said "Empty = Apps Script cannot identify this caller natively".
+  That was wrong, and it is the same wording that produced the T18 conclusion. What is true, measured:
+  a top-level navigation in a signed-in browser returns the caller's address, while a cross-origin `fetch()`
+  from another site always returns an empty string. So the field is evidence only for a page load, and it can
+  never be the authorization input.
+- `CODE_VERSION` is `auth-spike-r9`, sha256
+  `72813391ab8aff090faec665e535484c79cac15ccd075d4200dcb4e8a8724175`.
+
+**Deployment note (superseded):** `CODE_VERSION` was `auth-spike-r8`, sha256
+`d178e9b3eeee91b936f6f827c0f714be0f12c40f0e2fb9e743f35533f40560a9`, and it supersedes r7 below. The live
+deployment keeps serving `auth-spike-r4` until Code.gs is pasted into the editor and redeployed.
+
+**Revision 7 deployment note (superseded by r8):** `CODE_VERSION` was `auth-spike-r7`, sha256
+`0ed5be245c9435cf3b6a5345bf9ad19f98addcacec10eeca1bacd5b62e8a9a48`. The live deployment keeps serving
+`auth-spike-r4` until Code.gs is pasted into the editor and redeployed, which is a separate, explicit step.
+
 ## Unreleased (branch fix/p0-structure-and-version-guard)
 
 Two P0 fixes plus one correctness fix found by running the deployed endpoint.
