@@ -1,5 +1,37 @@
 # Auth prototype change log
 
+## Unreleased (branch fix/clients-schema-fault)
+
+**T12 applied to the Clients sheet: a broken configuration is answered as a fault, never as data (Revision 10).**
+
+- **What was wrong.** `clients_` read the Clients_Canary sheet leniently. The note for r6 said a Clients sheet that
+  is missing or has no header row answers `USER_CONFIG_ERROR`, but only the missing-sheet case was implemented.
+  Measured against r9 in the harness, three broken configurations answered `ok: true`:
+  - an empty Clients sheet returned an empty client list, so an employee saw "no clients" instead of a fault;
+  - a sheet whose columns had been renamed returned `[{}]` from `allClients` and `NOT_FOUND` from `getClient`,
+    which cannot be told apart from real data;
+  - a row missing its last cell returned the literal name `"undefined"`.
+- **What it does now.** The sheet is held to the same rule as the Users sheet: no header row, a missing
+  `ClientID` / `EmployeeID` / `Name` column, a row shorter than the header, or a non-blank row with no `ClientID`
+  answers `USER_CONFIG_ERROR`. Columns are matched by name, so extra columns and a different column order still
+  work, and fully blank rows are skipped the way they are in Users.
+- **Why fail closed.** All three of those answers were plausible: an empty list, a not-found client, and a client
+  whose name is the word "undefined". T12 is about exactly this - a configuration fault must never be answered as
+  a normal answer, because the person reading it cannot tell the difference.
+- **T15, two more boundaries.** A token with no `exp` claim and a token whose `exp` is not a number are both
+  `INVALID_TOKEN`, proved through `doPost`: the verifier refuses instead of reading a missing expiry as "never
+  expires".
+- **T12, one more boundary.** An empty roster (the header row and nothing else) is `NOT_AUTHORIZED`, not
+  `USER_CONFIG_ERROR`: an empty user list is not a broken sheet, and the two answers must not swap in either
+  direction.
+- **Tests.** 228 checks in 13 groups. Group 13 is new (11 checks) and covers each Clients fault above, the valid
+  sheet, the extra-column case and the blank-row case.
+- **Deployment note.** `CODE_VERSION` is now `auth-spike-r10`, sha256
+  `18c408334623fa676f23164b1d34fcfbf4d359ecabfc2ddeb80bcb7ef7d9e68f`. The live deployment keeps serving
+  `auth-spike-r4`; pasting the file and redeploying is the owner's decision. One thing to know before that paste:
+  if the real Clients_Canary sheet does not carry the three documented columns, r10 answers `USER_CONFIG_ERROR`
+  where r4 answered an empty list. `setupSpike` writes the exact schema.
+
 ## Unreleased (branch fix/v01-local-token-verification)
 
 **V-01: the ID token is verified inside the script, so no request spends Google's quota (Revision 7).**
