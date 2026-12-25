@@ -1,5 +1,5 @@
 /**
- * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 8.
+ * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 10.
  *
  * Deploy as web app: Execute as = Me, Who has access = Anyone.
  * Required Script Property: GOOGLE_CLIENT_ID  (your OAuth Web client ID).
@@ -38,16 +38,18 @@
  *
  * FAIL CLOSED
  *   A duplicate Email or GoogleSub anywhere in Users makes every request fail with USER_CONFIG_ERROR until fixed.
- *   A Users or Clients_Canary sheet that is missing, or has no header row, is USER_CONFIG_ERROR too: a broken
- *   configuration is never a crash and never a per-user answer.
+ *   A Users or Clients_Canary sheet that is missing, has no header row, is missing a required column, holds a row
+ *   shorter than its header, or holds a non-blank row with no ClientID, is USER_CONFIG_ERROR too: a broken
+ *   configuration is never a crash and never a per-user answer, and never an empty list that looks like data.
  *
  * Throwaway test code: no business logic, no real data.
  */
 
-var CODE_VERSION = 'auth-spike-r9';
+var CODE_VERSION = 'auth-spike-r10';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
+var CLIENTS_HEADERS = ['ClientID', 'EmployeeID', 'Name'];
 var ROLES = ['ADMIN', 'EMPLOYEE'];
 var JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 var JWKS_CACHE_KEY = 'google_jwks_v1';
@@ -440,16 +442,35 @@ function route_(action, payload, user) {
 
 /* ---------- helpers ---------- */
 
+// The Clients sheet is held to the same rule as the Users sheet: a broken configuration is answered as a
+// configuration fault, never as a normal answer. A missing sheet, no header row, a missing column, a short row or
+// a row with no ClientID is USER_CONFIG_ERROR. Reading it leniently would be worse than an error: a renamed column
+// answers every client as {} and a blank sheet answers an empty list, both of which look like real data.
 function clients_() {
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CLIENTS);
   if (!sh) throw fail_('USER_CONFIG_ERROR'); // a missing canary sheet is a configuration fault, not a crash
   var rows = sh.getDataRange().getValues();
-  var h = rows[0];
-  return rows.slice(1).map(function (r) {
-    var o = {};
-    h.forEach(function (name, i) { o[name] = String(r[i]); });
-    return o;
+  if (!rows.length || !rows[0] || !rows[0].length) throw fail_('USER_CONFIG_ERROR'); // no header row at all
+
+  var h = rows[0].map(function (x) { return String(x).trim(); });
+  var col = {}, width = 0;
+  CLIENTS_HEADERS.forEach(function (n) {
+    col[n] = h.indexOf(n);
+    if (col[n] === -1) throw fail_('USER_CONFIG_ERROR');
+    if (col[n] + 1 > width) width = col[n] + 1;
   });
+
+  var out = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i] || [];
+    if (r.length < width) throw fail_('USER_CONFIG_ERROR'); // a row that is missing a cell is not a blank cell
+    var o = {};
+    CLIENTS_HEADERS.forEach(function (n) { o[n] = String(r[col[n]] === undefined ? '' : r[col[n]]).trim(); });
+    if (!o.ClientID && !o.EmployeeID && !o.Name) continue; // blank row
+    if (!o.ClientID) throw fail_('USER_CONFIG_ERROR');     // a client that cannot be addressed is a fault
+    out.push(o);
+  }
+  return out;
 }
 
 function fail_(code) {

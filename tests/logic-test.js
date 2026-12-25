@@ -41,7 +41,10 @@ const TOKENS = {
   'tok-unknown-kid': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { kid: 'a-kid-google-never-published' }),
   'tok-alg-none': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'none', kid: TEST_KID }, noSig: true }),
   'tok-alg-hs256': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'HS256', kid: TEST_KID } }),
-  'tok-no-kid': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'RS256', typ:'JWT' } })
+  'tok-no-kid': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'RS256', typ:'JWT' } }),
+  // exp: undefined is dropped by JSON.stringify, so this token really carries no exp claim.
+  'tok-no-exp': jwt(tk({ exp: undefined, sub:'111', email:'gmail2@gmail.com' })),
+  'tok-exp-not-a-number': jwt(tk({ exp: 'tomorrow', sub:'111', email:'gmail2@gmail.com' }))
 };
 // A valid token with one character of its signature changed.
 TOKENS['tok-tampered'] = (() => { const t = TOKENS['tok-emp']; const i = t.length - 2;
@@ -112,8 +115,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '72813391ab8aff090faec665e535484c79cac15ccd075d4200dcb4e8a8724175';
-const EXPECTED_VERSION = 'auth-spike-r9';
+const EXPECTED_SHA = '18c408334623fa676f23164b1d34fcfbf4d359ecabfc2ddeb80bcb7ef7d9e68f';
+const EXPECTED_VERSION = 'auth-spike-r10';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -340,6 +343,9 @@ t('T12: a broken configuration is USER_CONFIG_ERROR, never NOT_AUTHORIZED', () =
   const h = H.filter(n => n !== 'Role'), idx = H.indexOf('Role');
   const missingColumn = env([EMP().filter((_, i) => i !== idx)], {}, h);
   return [duplicate, headerless, noSheet, missingColumn].every(e => code(call(e, 'whoami', {}, 'tok-emp')) === 'USER_CONFIG_ERROR'); });
+t('T12: an empty roster (header row only) is NOT_AUTHORIZED, not a configuration fault', () => {
+  const e = makeCtx({ Users: [H.slice()], Clients_Canary: CLIENTS() }, {});
+  return code(call(e, 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED'; });
 t('T12: a missing Clients_Canary sheet is USER_CONFIG_ERROR, not a crash', () => {
   const e = makeCtx({ Users: [H.slice(), ['gmail2@gmail.com','111','EMPLOYEE','EMP-A','ACTIVE','ACTIVE']] }, {});
   return code(call(e, 'myClients', {}, 'tok-emp')) === 'USER_CONFIG_ERROR'; });
@@ -358,6 +364,10 @@ t('T15: a cached identity is not served past the token\'s own exp (the cache can
   const cached = JSON.parse(e.cache[cacheKey('tok-emp')]);
   clock.t = (cached.exp + 1) * 1000;                      // one second past the token's exp, entry still in the cache
   return cached.exp > 0 && code(call(e, 'whoami', {}, 'tok-emp')) === 'INVALID_TOKEN'; });
+t('T15: a token with no exp claim is refused (no expiry must never mean no expiry)', () =>
+  code(call(env([ADMIN(), EMP()]), 'whoami', {}, 'tok-no-exp')) === 'INVALID_TOKEN');
+t('T15: a token whose exp is not a number is refused', () =>
+  code(call(env([ADMIN(), EMP()]), 'whoami', {}, 'tok-exp-not-a-number')) === 'INVALID_TOKEN');
 t('T15: a stale cache entry does not break a token Google still accepts', () => {
   const e = env([ADMIN(), EMP()]);
   e.cache[cacheKey('tok-emp')] = JSON.stringify({ sub:'111', email:'gmail2@gmail.com', exp: now() - 60 });
@@ -452,6 +462,35 @@ t('no request makes a tokeninfo call any more: the only outbound URL is the key 
   call(e, 'whoami', {}, 'tok-emp'); call(e, 'whoami', {}, 'garbage'); call(e, 'whoami', {}, 'tok-tampered');
   return seen.length > 0 && seen.every(u => u.indexOf('oauth2/v3/certs') !== -1); });
 t('the backend source contains no tokeninfo call at all', () => SRC.indexOf('tokeninfo') === -1);
+
+G('13 A broken Clients sheet is a configuration fault, never a plausible answer (T12, Clients side)');
+const clientsSheet = rows => makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: rows }, {});
+t('an empty Clients sheet answers USER_CONFIG_ERROR, not an empty client list', () =>
+  code(call(clientsSheet([]), 'myClients', {}, 'tok-emp')) === 'USER_CONFIG_ERROR');
+t('a Clients sheet with a renamed column answers USER_CONFIG_ERROR, never one {} per client', () => {
+  const r = call(clientsSheet([['ID','Owner','Title'],['CLI-A1','EMP-A','CANARY-A-Alice']]), 'allClients', {}, 'tok-admin');
+  return !r.ok && r.error.code === 'USER_CONFIG_ERROR' && r.data === undefined; });
+for (const missing of ['ClientID','EmployeeID','Name']) t(`a Clients sheet with no ${missing} column answers USER_CONFIG_ERROR`, () => {
+  const h = ['ClientID','EmployeeID','Name'].filter(n => n !== missing);
+  const row = ['CLI-A1','EMP-A','CANARY-A-Alice'].filter((_, i) => ['ClientID','EmployeeID','Name'][i] !== missing);
+  return code(call(clientsSheet([h, row]), 'myClients', {}, 'tok-emp')) === 'USER_CONFIG_ERROR'; });
+t('a short row answers USER_CONFIG_ERROR instead of leaking "undefined" into a name', () =>
+  code(call(clientsSheet([['ClientID','EmployeeID','Name'],['CLI-A1','EMP-A']]), 'allClients', {}, 'tok-admin')) === 'USER_CONFIG_ERROR');
+t('a row with no ClientID answers USER_CONFIG_ERROR', () =>
+  code(call(clientsSheet([['ClientID','EmployeeID','Name'],['','EMP-A','CANARY-A-Alice']]), 'allClients', {}, 'tok-admin')) === 'USER_CONFIG_ERROR');
+t('blank rows are skipped and the real rows still read', () => {
+  const r = call(clientsSheet([['ClientID','EmployeeID','Name'],['','',''],['CLI-A1','EMP-A','CANARY-A-Alice']]), 'myClients', {}, 'tok-emp');
+  return r.ok && r.data.length === 1 && r.data[0].name === 'CANARY-A-Alice'; });
+t('the extra columns a real sheet carries do not break it (headers are matched by name)', () => {
+  const r = call(clientsSheet([['Notes','ClientID','Name','EmployeeID'],['x','CLI-A1','CANARY-A-Alice','EMP-A']]), 'myClients', {}, 'tok-emp');
+  return r.ok && r.data.length === 1 && r.data[0].clientId === 'CLI-A1'; });
+t('a valid Clients sheet still answers normally', () => {
+  const e = clientsSheet(CLIENTS());
+  return code(call(e, 'myClients', {}, 'tok-emp')) === 'OK'
+    && call(e, 'allClients', {}, 'tok-admin').data.length === 5
+    && code(call(e, 'getClient', { clientId:'CLI-A1' }, 'tok-emp')) === 'OK'; });
+t('the Clients fault is not a per-user answer: the admin is refused too', () =>
+  code(call(clientsSheet([['ID','Owner','Title']]), 'allClients', {}, 'tok-admin')) === 'USER_CONFIG_ERROR');
 
 // ---- Report ----
 console.log('\nResults by group:');
