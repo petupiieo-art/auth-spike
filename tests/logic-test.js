@@ -100,7 +100,18 @@ function makeCtx(sheetsInit, props, opts) {
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({ getSheetByName: n => wrapped[n], insertSheet: n => newSheet(n) }),
       // The product data lives in its own workbook (Script Property MEEAD_DB_ID), so a test can supply its tabs.
-      openById: id => { stats.opens++; if (id !== 'DB1') throw new Error('no such spreadsheet'); return { getSheetByName: n => storeWrapped[n] || null }; },
+      openById: id => { stats.opens++; if (id !== 'DB1') throw new Error('no such spreadsheet');
+        return {
+          getSheetByName: n => storeWrapped[n] || null,
+          // A tab that does not exist yet is created the way Sheets creates it, so a path that makes its own tab is
+          // exercised here instead of being mocked away.
+          insertSheet: n => {
+            // The new tab's rows are the same array the test holds in opts.store, so a test can read what was written.
+            const rows = [];
+            if (opts.store) opts.store[n] = rows;
+            return (storeWrapped[n] = sheetFromRows(rows));
+          }
+        }; },
       newDataValidation: () => ({ requireValueInList() { return this; }, setAllowInvalid() { return this; }, build() { return {}; } })
     },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
@@ -120,11 +131,14 @@ function makeCtx(sheetsInit, props, opts) {
       formatDate: (d, tz, fmt) => {
         const dt = d instanceof Date ? d : new Date(d);
         const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-          hour: '2-digit', minute: '2-digit', hour12: false, weekday: 'short' }).formatToParts(dt);
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).formatToParts(dt);
         const get = k => (parts.find(x => x.type === k) || {}).value;
+        const h24 = get('hour') === '24' ? '00' : get('hour');
         if (fmt === 'yyyy-MM-dd') return get('year') + '-' + get('month') + '-' + get('day');
-        if (fmt === 'HH:mm') return (get('hour') === '24' ? '00' : get('hour')) + ':' + get('minute');
-        if (fmt === 'u') return ({ Mon: '1', Tue: '2', Wed: '3', Thu: '4', Fri: '5', Sat: '6', Sun: '7' })[get('weekday')];
+        if (fmt === 'HH:mm') return h24 + ':' + get('minute');
+        if (fmt === "yyyy-MM-dd'T'HH:mm:ss") return get('year') + '-' + get('month') + '-' + get('day') + 'T' + h24 + ':' + get('minute') + ':' + get('second');
+        if (fmt === 'yyyyMMdd') return get('year') + get('month') + get('day');
+        if (fmt === 'u') return ({ Mon: '1', Tue: '2', Wed: '3', Thu: '4', Fri: '5', Sat: '6', Sun: '7' })[new Intl.DateTimeFormat('en-GB', { timeZone: tz, weekday: 'short' }).format(dt)];
         return '';
       },
       computeDigest: (a, s) => Array.from(crypto.createHash('sha256').update(s).digest()).map(b => b > 127 ? b - 256 : b),
@@ -151,8 +165,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = 'abcb66bc813024439dd84402ce70320fc66c10558651232c4b67573904aa4c8d';
-const EXPECTED_VERSION = 'auth-spike-r30';
+const EXPECTED_SHA = '008583aaed931c6b1e093b4d83afa5b5c403d81c920fe4ddee2f2f047a95957c';
+const EXPECTED_VERSION = 'auth-spike-r31';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -1458,6 +1472,148 @@ t('a cancelled session comes back to booked, and a taken slot is still refused',
   const back = call(e, 'updateBooking', { bookingId: 'B4', status: 'SCHEDULED' }, 'tok-admin');
   const clash = call(e, 'updateBooking', { bookingId: 'B4', status: 'SCHEDULED', time: '13:00' }, 'tok-admin');
   return back.ok && back.data.booking.status === 'SCHEDULED' && code(clash) === 'BOOKING_CLASH';
+});
+
+// ---- The activity log: every change, who made it, and when ----
+G('24 Every change is logged, with who made it and when');
+const LOGTAB = 'السجل';
+const logRows = e => (e.store[LOGTAB] || []);
+const logCount = e => Math.max(0, logRows(e).length - 1);
+const lastLog = e => { const r = logRows(e); return r[r.length - 1]; };
+const logCol = (e, name) => (logRows(e)[0] || []).indexOf(name);
+const logField = (e, row, name) => String(row[logCol(e, name)] || '');
+const LOG_HEAD = ['LogID', 'At', 'Actor', 'ActorName', 'Role', 'Action', 'Target', 'TargetID', 'Summary', 'Details'];
+const ISO_SECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
+
+t('the log tab is created on the first change, with exactly its headers', () => {
+  const e = bookEnv();
+  call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  return JSON.stringify(logRows(e)[0] || []) === JSON.stringify(LOG_HEAD);
+});
+t('a new session writes exactly one row: who, what, and the time to the second', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const row = lastLog(e);
+  return r.ok && logCount(e) === 1 && logField(e, row, 'Action') === 'addBooking'
+    && logField(e, row, 'Actor') === 'gmail1@gmail.com' && logField(e, row, 'Role') === 'ADMIN'
+    && ISO_SECONDS.test(logField(e, row, 'At')) && logField(e, row, 'TargetID') === r.data.bookingId
+    && String(logField(e, row, 'LogID')).indexOf('LOG-') === 0
+    && logField(e, row, 'Summary').indexOf('سارة') !== -1;
+});
+t('the row carries the values that changed, in a form a screen can read back', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const d = JSON.parse(logField(e, lastLog(e), 'Details'));
+  return d.bookingId === r.data.bookingId && d.amount === 250 && d.employeeId === 'EMP-B'
+    && d.createdBy === 'gmail1@gmail.com';
+});
+t('paying logs the money, the method and the session it belongs to', () => {
+  const e = bookEnv();
+  const r = call(e, 'payBooking', { bookingId: 'B2', amount: 250, method: 'CASH' }, 'tok-admin');
+  const row = lastLog(e);
+  const d = JSON.parse(logField(e, row, 'Details'));
+  return r.ok && logField(e, row, 'Action') === 'payBooking' && d.bookingId === 'B2' && d.amount === 250
+    && logField(e, row, 'TargetID') === r.data.paymentId && logField(e, row, 'Summary').indexOf('كاش') !== -1;
+});
+t('undoing the money is logged with what came out', () => {
+  const e = bookEnv();
+  call(e, 'payBooking', { bookingId: 'B2', amount: 250, method: 'CASH' }, 'tok-admin');
+  call(e, 'unpayBooking', { bookingId: 'B2' }, 'tok-admin');
+  const row = lastLog(e);
+  const d = JSON.parse(logField(e, row, 'Details'));
+  return logField(e, row, 'Action') === 'unpayBooking' && d.removedRows === 1 && d.removedTotal === 250;
+});
+t('an edit logs what changed, in the words of the screen, not a copy of the row', () => {
+  const e = bookEnv();
+  call(e, 'updateBooking', { bookingId: 'B2', status: 'COMPLETED' }, 'tok-admin');
+  const row = lastLog(e);
+  const d = JSON.parse(logField(e, row, 'Details'));
+  const ch = (d.changes || []).filter(c => c.field === 'الحالة')[0];
+  return logField(e, row, 'Action') === 'updateBooking' && !!ch && ch.from === 'لسه جاي' && ch.to === 'تم';
+});
+t('an edit that changes nothing says so, instead of repeating the row', () => {
+  const e = bookEnv();
+  // The fixture row carries no duration; give it one, then save exactly the same values again.
+  call(e, 'updateBooking', { bookingId: 'B2', durationMin: 60 }, 'tok-admin');
+  call(e, 'updateBooking', { bookingId: 'B2', status: 'SCHEDULED', time: '23:30', amount: 250, roomId: 'R1', clientName: 'يوسف', durationMin: 60 }, 'tok-admin');
+  const row = lastLog(e);
+  return logField(e, row, 'Action') === 'updateBooking'
+    && logField(e, row, 'Summary').indexOf('من غير ما يتغير حاجة') !== -1;
+});
+t('an employee change is logged under the employee, not the admin', () => {
+  const e = bookEnv();
+  call(e, 'addBooking', { date: cairoIso(2), time: '10:00', roomId: 'R1', clientName: 'نادية', amount: 300, employeeId: 'EMP-B' }, 'tok-emp');
+  const row = lastLog(e);
+  return logField(e, row, 'Actor') === 'gmail2@gmail.com' && logField(e, row, 'Role') === 'EMPLOYEE'
+    && logField(e, row, 'ActorName') === 'ياسمين';
+});
+t('a write that fails leaves no row: the log never claims a change that did not happen', () => {
+  const e = bookEnv();
+  const before = logCount(e);
+  const bad = call(e, 'addBooking', { date: cairoIso(0), time: '11:00', roomId: 'R1', clientName: 'تكرار', amount: 100, employeeId: 'EMP-A' }, 'tok-admin');
+  return code(bad) === 'BOOKING_CLASH' && logCount(e) === before;
+});
+t('reads are never logged', () => {
+  const e = bookEnv();
+  call(e, 'dashboard', {}, 'tok-admin');
+  call(e, 'bookings', { date: cairoIso(0) }, 'tok-admin');
+  call(e, 'patients', {}, 'tok-admin');
+  call(e, 'report', { from: cairoIso(-40), to: cairoIso(40) }, 'tok-admin');
+  return logCount(e) === 0;
+});
+t('the log is the admin screen: an employee is refused, and the tab is not created for them', () => {
+  const e = bookEnv();
+  return code(call(e, 'activity', {}, 'tok-emp')) === 'FORBIDDEN'
+    && code(call(e, 'setupLog', {}, 'tok-emp')) === 'FORBIDDEN' && !e.store[LOGTAB];
+});
+t('the page reads newest first, with the total and the time the log starts', () => {
+  const e = bookEnv();
+  call(e, 'payBooking', { bookingId: 'B2', amount: 250, method: 'CASH' }, 'tok-admin');
+  call(e, 'updateBooking', { bookingId: 'B2', status: 'COMPLETED' }, 'tok-admin');
+  const r = call(e, 'activity', {}, 'tok-admin');
+  return r.ok && r.data.total === 2 && r.data.rows.length === 2
+    && r.data.rows[0].action === 'updateBooking' && r.data.rows[1].action === 'payBooking'
+    && r.data.rows[0].actionAr === 'عدّل جلسة' && ISO_SECONDS.test(r.data.startsAt)
+    && r.data.rows[0].actor === 'gmail1@gmail.com';
+});
+t('a fresh log reads empty, and does not pretend to start anywhere', () => {
+  const r = call(bookEnv(), 'activity', {}, 'tok-admin');
+  return r.ok && r.data.total === 0 && r.data.rows.length === 0 && r.data.startsAt === '';
+});
+t('a write whose own row is missing still gets one, and it says the details are missing', () => {
+  const e = bookEnv();
+  e.ctx.storeLogReset_();
+  e.ctx.storeLogCover_({ email: 'gmail1@gmail.com', role: 'ADMIN' }, 'mysteryAction', { bookingId: 'B9' }, {});
+  const row = lastLog(e);
+  return logCount(e) === 1 && logField(e, row, 'Action') === 'mysteryAction'
+    && logField(e, row, 'Summary').indexOf('مش متسجلة') !== -1
+    && JSON.parse(logField(e, row, 'Details')).bookingId === 'B9';
+});
+t('a path that logs its own row is not logged twice by the dispatcher', () => {
+  const e = bookEnv();
+  call(e, 'addExpense', { date: cairoIso(0), item: 'كهربا', category: 'مرافق', amount: 250 }, 'tok-admin');
+  return logCount(e) === 1 && logField(e, lastLog(e), 'Action') === 'addExpense'
+    && logField(e, lastLog(e), 'Summary').indexOf('كهربا') !== -1;
+});
+t('a package sale is logged with the size and the price taken', () => {
+  const e = bookEnv();
+  const r = call(e, 'sellPackage', { patientCode: 'PT-0003', size: 4, price: 1200 }, 'tok-admin');
+  const row = lastLog(e);
+  const d = JSON.parse(logField(e, row, 'Details'));
+  return r.ok && logField(e, row, 'Action') === 'sellPackage' && d.size === 4 && d.price === 1200
+    && logField(e, row, 'TargetID') === r.data.packageId;
+});
+t('every write action is a real action with a policy, so nothing writes outside the logged list', () => {
+  const w = probe.ctx.WRITE_ACTIONS, p = probe.ctx.POLICY;
+  return Object.keys(w).every(a => Object.prototype.hasOwnProperty.call(p, a))
+    && !!w.setupLog && !!p.activity && !!w.addBooking && !!w.payBooking;
+});
+t('setupLog makes the tab once and says so in the log', () => {
+  const e = bookEnv();
+  const r = call(e, 'setupLog', {}, 'tok-admin');
+  return r.ok && r.data.tab === LOGTAB && r.data.rows === 0
+    && JSON.stringify(r.data.headers) === JSON.stringify(LOG_HEAD)
+    && logField(e, lastLog(e), 'Action') === 'setupLog';
 });
 
 // ---- Report ----

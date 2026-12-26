@@ -47,10 +47,16 @@
  *   module that owns application data. Authentication and authorization are unchanged: the action is in POLICY,
  *   the scope comes from the signed-in user, and an employee's figures are their own rows only.
  *
+ * THE ACTIVITY LOG (Revision 31)
+ *   WRITE_ACTIONS is the list of every action that changes a sheet. After one of them succeeds, doPost drops the
+ *   read cache and calls storeLogCover_: the write path has normally written its own row already (storeLog_), and
+ *   if it has not, a row is written saying the details are missing. So the log covers every write action by
+ *   construction, and an action that is not in WRITE_ACTIONS does not write anything.
+ *
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r30';
+var CODE_VERSION = 'auth-spike-r31';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -68,9 +74,10 @@ var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet ed
 
 // Default-deny policy: an action not listed here does not exist; a role not listed for an action is refused.
 // Every action that changes the sheets. After one of these the read cache is dropped, so the next read is the sheet.
+// The activity log is written from that same place (doPost), so a new write cannot forget to be logged.
 var WRITE_ACTIONS = {
   addBooking: 1, updateBooking: 1, payBooking: 1, unpayBooking: 1, sellPackage: 1, addExpense: 1,
-  setShares: 1, setupExpenses: 1, backfillPatients: 1, backfillPayments: 1, migratePatientCodes: 1
+  setShares: 1, setupExpenses: 1, setupLog: 1, backfillPatients: 1, backfillPayments: 1, migratePatientCodes: 1
 };
 
 var POLICY = {
@@ -86,6 +93,8 @@ var POLICY = {
   migratePatientCodes: ['ADMIN'],
   setShares: ['ADMIN'],
   setupExpenses: ['ADMIN'],
+  setupLog:   ['ADMIN'],
+  activity:   ['ADMIN'],
   expenses: ['ADMIN'],
   addExpense: ['ADMIN'],
   report: ['ADMIN'],
@@ -175,6 +184,7 @@ function doPost(e) {
     if (typeof req.action !== 'string' || !req.action) throw fail_('BAD_REQUEST');
     reqId = typeof req.requestId === 'string' ? req.requestId.slice(0, 64) : null;
     var payload = normalizePayload_(req.payload);
+    storeLogReset_();                    // this request has not written its log row yet
 
     // 2. Authenticate, then authorize. Only idToken is read for identity.
     var ident = verifyIdToken_(req.idToken);
@@ -185,7 +195,12 @@ function doPost(e) {
     // 3. Route (default deny).
     var data = route_(req.action, payload, user);
     // A write must never leave a cached read behind it. One place, so a new write cannot forget to say so.
-    if (WRITE_ACTIONS[req.action]) storeCacheBust_();
+    if (WRITE_ACTIONS[req.action]) {
+      storeCacheBust_();
+      // ...and a write must never finish without a row in the activity log. A write path that logged its own change
+      // is left alone; one that did not gets a row saying its details are missing, instead of no row at all.
+      data = storeLogCover_(user, req.action, payload, data);
+    }
     // Timing marks, so the cost of each stage is measured rather than guessed. They never enter the response.
     console.log('t ' + req.action + ' verify=' + (tVerify - t0) + 'ms authz=' + (tAuthz - tVerify)
       + 'ms total=' + (Date.now() - t0) + 'ms');
@@ -511,6 +526,12 @@ function route_(action, payload, user) {
 
     case 'setupExpenses':   // create the المصروفات tab once, with the nine categories' headers
       return storeSetupExpenses_(user);
+
+    case 'setupLog':        // create the السجل tab once, with its headers
+      return storeSetupLog_(user);
+
+    case 'activity':        // every change made in the app, newest first; admin only
+      return storeActivity_(user, payload);
 
     case 'expenses':        // the centre's spending for a period; admin only
       return storeExpenses_(user, payload);

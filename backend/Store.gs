@@ -15,6 +15,12 @@
  *   Rooms     RoomID | Name | OpenFrom | OpenTo
  *   Bookings  BookingID | Date | Time | DurationMin | RoomID | EmployeeID | ClientName | Status | Amount | Paid | Method | Notes
  *   Payments  PaymentID | Date | BookingID | Amount | Method | EmployeeID | EmployeeShare | AdminShare | RecordedAt
+ *   السجل     LogID | At | Actor | ActorName | Role | Action | Target | TargetID | Summary | Details
+ *
+ * THE ACTIVITY LOG
+ *   Every write path writes one row here through storeLog_ after the sheet accepted the change, and the dispatcher
+ *   writes a row for any write action whose path did not, so a change cannot be silent. Reads are never logged.
+ *   The log starts the day it is first written: nothing before that can be reconstructed, and the page says so.
  *
  * CONVENTIONS
  *   Date is yyyy-mm-dd text and Time is HH:mm text, so no locale can reorder them; a real date or time typed into
@@ -42,7 +48,10 @@ var STORE_TABS = {
   patients: ['Patients', ['PatientCode', 'Name', 'Phone', 'EmployeeID', 'CreatedAt']],
   expenses: ['المصروفات', ['ExpenseID', 'Date', 'Month', 'Item', 'Category', 'Amount', 'Method', 'Notes']],
   packages: ['Packages', ['PackageID', 'PatientCode', 'EmployeeID', 'Size', 'Price', 'PurchasedAt', 'ExpiresAt',
-                          'Remaining', 'Status']]
+                          'Remaining', 'Status']],
+  // The activity log. Written only by storeLog_ below, one row per change, and never read by a business screen.
+  log:      ['السجل',    ['LogID', 'At', 'Actor', 'ActorName', 'Role', 'Action', 'Target', 'TargetID', 'Summary',
+                          'Details']]
 };
 
 // A package is 2, 4 or 8 sessions. Its price is set at the sale, never by the app, and it lasts three months unless
@@ -56,6 +65,18 @@ var STORE_EXPENSE_CATEGORIES = ['إيجار', 'مرتبات', 'مرافق', 'أ�
                                 'أكل ومشروبات', 'أخرى'];
 var STORE_EXPENSE_METHODS = ['CASH', 'TRANSFER', 'WALLET'];
 var STORE_WEEKDAYS_AR = { 1: 'الاثنين', 2: 'الثلاثاء', 3: 'الأربعاء', 4: 'الخميس', 5: 'الجمعة', 6: 'السبت', 7: 'الأحد' };
+var STORE_MONTHS_AR = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر',
+                       'نوفمبر', 'ديسمبر'];
+// A log line is read by a person, so the words it uses live here once instead of inside every write path.
+var STORE_STATUS_AR = { SCHEDULED: 'لسه جاي', COMPLETED: 'تم', CANCELLED: 'ملغي', NOSHOW: 'لم يحضر' };
+var STORE_METHOD_AR = { CASH: 'كاش', TRANSFER: 'تحويل', WALLET: 'محفظة' };
+var STORE_LOG_ACTION_AR = {
+  addBooking: 'أضاف جلسة', updateBooking: 'عدّل جلسة', payBooking: 'سجّل دفع', unpayBooking: 'شال دفع',
+  sellPackage: 'باع باكدج', addExpense: 'سجّل مصروف', setShares: 'غيّر نسب الموظفين',
+  backfillPatients: 'تعبئة المرضى', migratePatientCodes: 'ترقيم المرضى', backfillPayments: 'تعبئة المدفوعات',
+  setupExpenses: 'جهّز تاب المصروفات', setupLog: 'جهّز تاب السجل'
+};
+var STORE_LOG_DETAILS_MAX = 4000;
 
 /* ---------- the one read the product screens make ---------- */
 
@@ -466,6 +487,11 @@ function storeMigratePatientCodes_(user) {
       if (touched) sh.getRange(2, at + 1, out.length, 1).setValues(out);
       relinked += touched;
     });
+    storeLog_(user, {
+      action: 'migratePatientCodes', target: 'patients', targetId: '',
+      summary: 'شغّل ترقيم المرضى — ' + n + ' مريض، ' + relinked + ' جلسة اتحركت معاهم',
+      details: { patients: n, renamed: renamed, relinked: relinked, tabs: tabs, orphan: orphan }
+    });
     return { patients: n, renamed: renamed, relinked: relinked, tabs: tabs, orphan: orphan };
   } finally {
     lock.releaseLock();
@@ -540,6 +566,12 @@ function storeSetShares_(user, payload) {
     var out = Object.keys(per).map(function (k) { return per[k]; });
     out.forEach(function (p) {
       p.balanced = Math.round((p.employeeShare + p.adminShare) * 100) / 100 === p.total;
+    });
+    storeLog_(user, {
+      action: 'setShares', target: 'shares', targetId: '',
+      summary: 'غيّر نسب الموظفين: ' + out.map(function (p) { return p.employeeId + ' ' + p.pct + '%'; }).join('، ')
+        + (changed ? ' — ' + changed + ' دفعة اتعدلت' : ' — مفيش دفعة اتعدلت'),
+      details: { employees: out, changedPayments: changed }
     });
     return { changed: changed, employees: out };
   } finally {
@@ -631,6 +663,13 @@ function storeSellPackage_(user, payload) {
       Status: 'ACTIVE'
     };
     storeBookingAppend_(STORE_TABS.packages[0], row);
+    storeLog_(user, {
+      action: 'sellPackage', target: 'package', targetId: id,
+      summary: 'باع باكدج ' + size + ' جلسات لـ' + String(patient.Name || '').trim() + ' بـ' + storeMoneyAr_(price)
+        + (open ? ' — مفتوح' : ' — لحد ' + storeLogWhen_(row.ExpiresAt, '')),
+      details: { packageId: id, patient: String(patient.Name || '').trim(), patientCode: patient.PatientCode,
+                 size: size, price: price, purchasedAt: purchasedAt, expiresAt: row.ExpiresAt, open: open }
+    });
     var out = storePackageOut_(row);
     out.patientName = String(patient.Name || '').trim();
     out.open = open;
@@ -701,7 +740,9 @@ function storeEnsureExpenses_() {
 function storeSetupExpenses_(user) {
   if (user.role !== 'ADMIN') throw fail_('FORBIDDEN');
   var sh = storeEnsureExpenses_();
-  return { tab: STORE_TABS.expenses[0], headers: STORE_TABS.expenses[1], rows: Math.max(0, sh.getLastRow() - 1) };
+  var out = { tab: STORE_TABS.expenses[0], headers: STORE_TABS.expenses[1], rows: Math.max(0, sh.getLastRow() - 1) };
+  storeLog_(user, { action: 'setupExpenses', target: 'expenses', targetId: '', summary: 'جهّز تاب المصروفات', details: out });
+  return out;
 }
 
 // What a spend may be. An empty amount is refused with its own code, exactly like an empty price on a session:
@@ -764,6 +805,13 @@ function storeAddExpense_(user, payload) {
     storeBookingAppend_(STORE_TABS.expenses[0], {
       ExpenseID: id, Date: input.date, Month: input.month, Item: input.item,
       Category: input.category, Amount: input.amount, Method: input.method, Notes: input.notes
+    });
+    storeLog_(user, {
+      action: 'addExpense', target: 'expense', targetId: id,
+      summary: 'سجّل مصروف ' + (input.item || 'من غير بند') + ' — ' + input.category + ' — '
+        + storeMoneyAr_(input.amount),
+      details: { expenseId: id, date: input.date, month: input.month, item: input.item, category: input.category,
+                 amount: input.amount, method: input.method, notes: input.notes }
     });
     return storeExpenseOut_({
       ExpenseID: id, Date: input.date, Month: input.month, Item: input.item,
@@ -1097,6 +1145,14 @@ function storeAddBooking_(user, payload) {
       PatientCode: input.patientCode, PackageID: input.packageId || '', CreatedBy: String(user.email || '')
     });
     if (input.packageId) storePackageSpend_(input.packageId, storeNow_().iso);
+    storeLog_(user, {
+      action: 'addBooking', target: 'session', targetId: id,
+      summary: 'أضاف جلسة لـ' + input.clientName + ' — ' + storeLogWhen_(input.date, input.time) + ' — '
+        + storeMoneyAr_(input.amount) + (input.packageId ? ' (من باكدج ' + input.packageId + ')' : ''),
+      details: { bookingId: id, patient: input.clientName, patientCode: input.patientCode, date: input.date,
+                 time: input.time, amount: input.amount, roomId: input.roomId, employeeId: input.employeeId,
+                 packageId: input.packageId || '', createdBy: String(user.email || '') }
+    });
     storeCacheBust_();                     // the next read must be the sheet, not a copy from before the write
     // The row just written is the row to reply with: reading the tab again would only cost another round trip.
     var wrote = {
@@ -1128,6 +1184,13 @@ function storeUpdateBooking_(user, payload) {
       Date: input.date, Time: input.time, DurationMin: input.durationMin, RoomID: input.roomId,
       EmployeeID: input.employeeId, ClientName: input.clientName, Status: input.status,
       Amount: input.amount, Paid: input.paid ? 'TRUE' : 'FALSE', Method: input.method
+    });
+    // An edit is logged as what it changed, not as a copy of the whole row: «الحالة لسه جاي بقى تم».
+    var changes = storeLogChanges_(row, input);
+    storeLog_(user, {
+      action: 'updateBooking', target: 'session', targetId: id,
+      summary: 'عدّل جلسة ' + input.clientName + ' — ' + storeLogChangesText_(changes),
+      details: { bookingId: id, patient: input.clientName, changes: changes }
     });
     // The flag and the money move together. A session with no amount on it has nothing to record, and a session that
     // was already paid at the same amount needs no new payment row: marking it attended must not touch the money.
@@ -1205,6 +1268,11 @@ function storeBackfillPatients_(user) {
       var psh = storeSheet_(STORE_TABS.patients[0]);
       psh.getRange(psh.getLastRow() + 1, 1, newRows.length, STORE_TABS.patients[1].length).setValues(newRows);
     }
+    storeLog_(user, {
+      action: 'backfillPatients', target: 'patients', targetId: '',
+      summary: 'شغّل تعبئة المرضى — ' + created + ' مريض جديد، ' + linked + ' جلسة اتربطت',
+      details: { created: created, linked: linked, already: already }
+    });
     return { created: created, linked: linked, already: already };
   } finally {
     lock.releaseLock();
@@ -1403,6 +1471,16 @@ function storeSettleBooking_(user, booking, opts) {
     storeAppend_('payments', payload);
   }
   storeBookingUpdate_(row._tab, row._row, { Paid: 'TRUE', Method: method });
+  storeLog_(user, {
+    action: 'payBooking', target: 'payment', targetId: paymentId,
+    summary: 'سجّل ' + storeMoneyAr_(split.total) + ' لـ' + String(row.ClientName || '').trim()
+      + (method ? ' — ' + (STORE_METHOD_AR[method.toUpperCase()] || method) : '')
+      + ' — جلسة ' + storeLogWhen_(row.Date, row.Time),
+    details: { bookingId: id, paymentId: paymentId, amount: split.total, method: method, date: date,
+               employeeId: String(row.EmployeeID || '').trim(), employeeShare: split.employee,
+               adminShare: split.admin, sharePct: split.pct, patient: String(row.ClientName || '').trim(),
+               replacedRows: existing.length }
+  });
   storeCacheBust_();
   return {
     paymentId: paymentId, bookingId: id, amount: split.total, method: method, date: date,
@@ -1420,8 +1498,17 @@ function storeUnsettleBooking_(user, bookingId) {
   var row = rows.filter(function (b) { return String(b.BookingID).trim() === id && storeInScope_(user, b); })[0];
   if (!row) throw fail_('NOT_FOUND');
   var mine = payments.filter(function (p) { return String(p.BookingID).trim() === id; });
+  var removedTotal = 0;
+  mine.forEach(function (p) { removedTotal = Math.round((removedTotal + storeMoney_(p.Amount)) * 100) / 100; });
   mine.forEach(function (p) { storeRemoveRow_('payments', p._row); });
   storeBookingUpdate_(row._tab, row._row, { Paid: 'FALSE', Method: '' });
+  storeLog_(user, {
+    action: 'unpayBooking', target: 'payment', targetId: id,
+    summary: 'شال الدفع عن جلسة ' + String(row.ClientName || '').trim()
+      + (removedTotal > 0 ? ' — كان ' + storeMoneyAr_(removedTotal) : '') + ' — جلسة ' + storeLogWhen_(row.Date, row.Time),
+    details: { bookingId: id, removedRows: mine.length, removedTotal: removedTotal,
+               paymentIds: mine.map(function (p) { return String(p.PaymentID || '').trim(); }) }
+  });
   storeCacheBust_();
   return { bookingId: id, removed: mine.length, booking: storeBookingRowById_(user, id, storeRowAfter_(row, { paid: false, method: '' })) };
 }
@@ -1451,6 +1538,11 @@ function storeBackfillPayments_(user) {
     have[id] = true;
     created++; total = Math.round((total + split.total) * 100) / 100;
     employeeTotal = Math.round((employeeTotal + split.employee) * 100) / 100;
+  });
+  storeLog_(user, {
+    action: 'backfillPayments', target: 'payments', targetId: '',
+    summary: 'شغّل تعبئة المدفوعات — ' + created + ' دفعة، ' + storeMoneyAr_(total),
+    details: { created: created, skipped: skipped, noAmount: noAmount, total: total, employeeTotal: employeeTotal }
   });
   return { created: created, skipped: skipped, noAmount: noAmount, total: total, employeeTotal: employeeTotal,
            adminTotal: Math.round((total - employeeTotal) * 100) / 100 };
@@ -1552,4 +1644,185 @@ function storeUpdate_(key, rowIndex, obj) {
     if (Object.prototype.hasOwnProperty.call(obj, h)) current[i] = storeAsText_(h, obj[h]);
   });
   sh.getRange(rowIndex, 1, 1, width).setValues([current]);
+}
+
+/* ---------- the activity log: every change, who made it, and when ---------- */
+
+// One row per change, written by the write path that made it, after the sheet accepted the change. Nothing else
+// writes here and no read is logged. The dispatcher in Code.gs makes sure a write action cannot finish without a
+// row: if the write path did not write its own, the dispatcher writes what it knows and says the details are
+// missing, so a new write path can be forgetful but cannot be silent.
+// A change that failed leaves no row: the log never claims something happened that did not.
+var STORE_LOGGED = 0;
+
+function storeLogReset_() { STORE_LOGGED = 0; }
+
+// The tab is created on first use, so the log cannot be missing on the day it is first needed.
+function storeEnsureLog_() {
+  var ss = storeSpreadsheet_();
+  var name = STORE_TABS.log[0], want = STORE_TABS.log[1];
+  var sh = ss.getSheetByName(name);
+  if (!sh) sh = ss.insertSheet(name);
+  var head = sh.getRange(1, 1, 1, want.length).getValues()[0];
+  var ok = true;
+  for (var i = 0; i < want.length; i++) { if (String(head[i] || '').trim() !== want[i]) { ok = false; break; } }
+  if (!ok) sh.getRange(1, 1, 1, want.length).setValues([want]);
+  return sh;
+}
+
+function storeSetupLog_(user) {
+  if (user.role !== 'ADMIN') throw fail_('FORBIDDEN');
+  var sh = storeEnsureLog_();
+  var out = { tab: STORE_TABS.log[0], headers: STORE_TABS.log[1], rows: Math.max(0, sh.getLastRow() - 1) };
+  storeLog_(user, { action: 'setupLog', target: 'log', targetId: '', summary: 'جهّز تاب السجل', details: out });
+  return out;
+}
+
+// The one writer. entry = {action, target, targetId, summary, details}.
+// A failure to write the log never fails the change the person just made: the change is already in the sheet, and
+// answering "it failed" would only make him do it twice. The failure is reported in the execution log instead.
+function storeLog_(user, entry) {
+  STORE_LOGGED = 1;
+  try {
+    var row = {
+      LogID: storeLogId_(),
+      At: Utilities.formatDate(new Date(), STORE_TZ, "yyyy-MM-dd'T'HH:mm:ss"),
+      Actor: String((user && user.email) || ''),
+      ActorName: storeLogActor_(user),
+      Role: String((user && user.role) || ''),
+      Action: String((entry && entry.action) || ''),
+      Target: String((entry && entry.target) || ''),
+      TargetID: String((entry && entry.targetId) || ''),
+      Summary: String((entry && entry.summary) || ''),
+      Details: storeLogDetails_(entry && entry.details)
+    };
+    storeEnsureLog_();
+    storeAppend_('log', row);
+    delete STORE_MEM['rows:' + STORE_TABS.log[0]];   // a read later in this same request must see this row
+    return true;
+  } catch (x) {
+    console.error('activity log failed: ' + ((x && x.message) ? x.message : x));
+    return false;
+  }
+}
+
+// The dispatcher's safety net, called after every write action.
+function storeLogCover_(user, action, payload, data) {
+  if (STORE_LOGGED) return data;
+  var details = {};
+  Object.keys(payload || {}).forEach(function (k) {
+    if (k === 'idToken') return;
+    var v = payload[k];
+    details[k] = (v === null || v === undefined || typeof v !== 'object') ? v : '…';
+  });
+  storeLog_(user, {
+    action: action, target: '', targetId: '',
+    summary: 'تغيير «' + action + '» — التفاصيل مش متسجلة من الكود', details: details
+  });
+  return data;
+}
+
+// The page. Newest first. Admin only: a log line names an employee and an amount, so it is the owner's screen.
+function storeActivity_(user, payload) {
+  if (user.role !== 'ADMIN') throw fail_('FORBIDDEN');
+  storeEnsureLog_();
+  var all = storeRows_('log');
+  var limit = Number(payload && payload.limit);
+  if (!isFinite(limit) || limit <= 0) limit = 200;
+  if (limit > 500) limit = 500;
+  var start = Math.max(0, all.length - limit);
+  var out = [];
+  for (var i = all.length - 1; i >= start; i--) out.push(storeLogOut_(all[i]));
+  var startedAt = '';
+  for (var j = 0; j < all.length; j++) {
+    var a = String(all[j].At || '').trim();
+    if (a) { startedAt = a; break; }
+  }
+  return { rows: out, total: all.length, shown: out.length, startsAt: startedAt, tab: STORE_TABS.log[0] };
+}
+
+function storeLogOut_(r) {
+  var details = null, raw = String(r.Details || '').trim();
+  if (raw) { try { details = JSON.parse(raw); } catch (x) { details = { raw: raw }; } }
+  var action = String(r.Action || '').trim();
+  return {
+    logId: String(r.LogID || '').trim(),
+    at: String(r.At || '').trim(),
+    actor: String(r.Actor || '').trim(),
+    actorName: String(r.ActorName || '').trim(),
+    role: String(r.Role || '').trim(),
+    action: action,
+    actionAr: STORE_LOG_ACTION_AR[action] || action,
+    target: String(r.Target || '').trim(),
+    targetId: String(r.TargetID || '').trim(),
+    summary: String(r.Summary || '').trim(),
+    details: details
+  };
+}
+
+function storeLogId_() {
+  return 'LOG-' + Utilities.formatDate(new Date(), STORE_TZ, 'yyyyMMdd') + '-'
+    + Utilities.getUuid().replace(/-/g, '').slice(0, 4).toUpperCase();
+}
+
+function storeLogActor_(user) {
+  try { return storeDisplayNameSafe_(user); } catch (x) { return String((user && user.email) || ''); }
+}
+
+function storeLogDetails_(details) {
+  if (details === undefined || details === null) return '';
+  var s;
+  try { s = JSON.stringify(details); } catch (x) { return ''; }
+  if (!s || s === 'null') return '';
+  return s.length > STORE_LOG_DETAILS_MAX ? s.slice(0, STORE_LOG_DETAILS_MAX) + '…' : s;
+}
+
+// A money figure the way a line of Arabic reads it.
+function storeMoneyAr_(n) { return String(Math.round(storeMoney_(n) * 100) / 100) + ' ج.م'; }
+
+// A date and time the way a person says them: 26 ديسمبر — 10:00 ص.
+function storeLogWhen_(dateIso, hhmm) {
+  var d = storeIso_(dateIso);
+  if (!d) return 'من غير تاريخ';
+  var p = d.split('-');
+  var day = Number(p[2]) + ' ' + (STORE_MONTHS_AR[Number(p[1]) - 1] || p[1]);
+  var h = storeHhmm_(hhmm);
+  if (!h) return day;
+  var hh = Number(h.split(':')[0]), mm = h.split(':')[1];
+  var h12 = hh % 12 === 0 ? 12 : hh % 12;
+  return day + ' — ' + h12 + ':' + mm + ' ' + (hh >= 12 ? 'م' : 'ص');
+}
+
+// What an edit actually changed, field by field, in the words the screen uses. An unchanged field is left out, so a
+// save that changes nothing logs "nothing changed" instead of a wall of identical values.
+function storeLogChanges_(before, after) {
+  var out = [];
+  function add(label, from, to) {
+    var a = String(from === undefined || from === null ? '' : from);
+    var b = String(to === undefined || to === null ? '' : to);
+    if (a === b) return;
+    out.push({ field: label, from: a, to: b });
+  }
+  var wasStatus = storeStatus_(before.Status), isStatus = String(after.status || '').trim();
+  var wasMethod = String(before.Method || '').trim().toUpperCase();
+  var isMethod = String(after.method || '').trim().toUpperCase();
+  add('التاريخ', storeIso_(before.Date), after.date);
+  add('الوقت', storeHhmm_(before.Time), after.time);
+  add('المدة', storeNum_(before.DurationMin), after.durationMin);
+  add('الغرفة', String(before.RoomID || '').trim(), after.roomId);
+  add('تبع', String(before.EmployeeID || '').trim(), after.employeeId);
+  add('الاسم', String(before.ClientName || '').trim(), after.clientName);
+  add('الحالة', STORE_STATUS_AR[wasStatus] || wasStatus, STORE_STATUS_AR[isStatus] || isStatus);
+  add('السعر', storeMoney_(before.Amount), after.amount);
+  add('مدفوع', storeBool_(before.Paid) ? 'آه' : 'لأ', after.paid ? 'آه' : 'لأ');
+  add('طريقة الدفع', STORE_METHOD_AR[wasMethod] || wasMethod, STORE_METHOD_AR[isMethod] || isMethod);
+  return out;
+}
+
+// One change written as a sentence: «الحالة لسه جاي بقى تم، السعر 250 بقى 400».
+function storeLogChangesText_(changes) {
+  if (!changes || !changes.length) return 'من غير ما يتغير حاجة';
+  return changes.map(function (c) {
+    return c.field + ' ' + (c.from || 'فاضي') + ' بقى ' + (c.to || 'فاضي');
+  }).join('، ');
 }
