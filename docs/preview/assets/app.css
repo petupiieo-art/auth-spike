@@ -1,0 +1,171 @@
+/* ميعاد - one palette, one type scale, shared by every screen.
+   Brand teal #0E5A50, warm off-white page, white cards, and one colour per state:
+   green = paid or done, amber = not paid yet, red = no-show, grey = cancelled. */
+
+:root{
+  --ink:#0F1D1A; --ink2:#3C4A47; --ink3:#6B7A76; --ink4:#93A09C;
+  --line:#E3E8E5; --line2:#EFF3F0; --bg:#F4F6F4; --card:#FFFFFF;
+  --brand:#0E5A50; --brand2:#0B4740; --soft:#E7F1EE; --soft2:#EAF3F0;
+  --green:#2C7A5B; --greenSoft:#E7F3ED;
+  --amber:#B4741F; --amberSoft:#FBF0DF;
+  --red:#A63A2B; --redSoft:#FAE9E5;
+  --grey:#6B7A76; --greySoft:#F1F4F2;
+  --shadow:0 1px 2px rgba(16,28,26,.06), 0 10px 30px rgba(16,28,26,.06);
+  --r:16px; --r-sm:11px;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  font-family:'IBM Plex Sans Arabic', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  background:var(--bg); color:var(--ink); font-size:14px; line-height:1.55;
+  -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+}
+.tnum{font-variant-numeric:tabular-nums; font-feature-settings:"tnum" 1}
+h1,h2,h3,p,ul{margin:0}
+button{font:inherit; color:inherit}
+a{color:var(--brand); text-decoration:none}
+.hidden{display:none !important}
+.muted{color:var(--ink3)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ---------- sign-in ---------- */
+.page-signin{
+  min-height:100dvh; display:grid; place-items:center; padding:24px 18px 32px;
+  background:
+    radial-gradient(1100px 520px at 50% -14%, #E9F2EF 0%, rgba(244,246,244,0) 62%),
+    var(--bg);
+}
+.signin{width:100%; max-width:404px}
+.signin-card{
+  background:var(--card); border:1px solid var(--line); border-radius:22px; padding:28px 24px 22px;
+  box-shadow:var(--shadow);
+}
+.brand{display:flex; align-items:center; gap:11px}
+.brand-mark{
+  width:44px; height:44px; border-radius:13px; background:var(--brand); display:grid; place-items:center;
+  box-shadow:0 8px 18px rgba(14,90,80,.26); flex:none;
+}
+.brand-mark svg{width:24px; height:24px}
+.brand-text{display:flex; flex-direction:column; gap:1px; min-width:0}
+.brand-name{font-size:17px; font-weight:700; letter-spacing:-.2px}
+.brand-sub{font-size:11.5px; color:var(--ink3)}
+.signin-title{font-size:23px; font-weight:600; letter-spacing:-.3px; margin-top:26px}
+.signin-lead{font-size:13.5px; color:var(--ink2); margin-top:7px}
+.gsi{margin-top:22px; min-height:46px}
+.gsi > div{width:100% !important}
+.state{font-size:12.5px; color:var(--ink3); margin-top:12px; min-height:18px}
+.state.err{color:var(--red); background:var(--redSoft); border-radius:10px; padding:9px 11px; margin-top:14px}
+.state.ok{color:var(--green); background:var(--greenSoft); border-radius:10px; padding:9px 11px; margin-top:14px}
+.points{list-style:none; padding:0; margin:22px 0 0; border-top:1px solid var(--line2); padding-top:16px; display:grid; gap:9px}
+.points li{display:flex; gap:9px; align-items:flex-start; font-size:12.5px; color:var(--ink2)}
+.points svg{width:15px; height:15px; flex:none; margin-top:2px; stroke:var(--brand); fill:none; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round}
+.signin-foot{font-size:11.5px; color:var(--ink4); margin-top:18px; text-align:center; line-height:1.6}
+
+/* ---------- app shell ---------- */
+.topbar{
+  position:sticky; top:0; z-index:5; background:rgba(255,255,255,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+.topbar-in{max-width:940px; margin:0 auto; padding:11px 16px; display:flex; align-items:center; gap:11px}
+.topbar .brand-mark{width:34px; height:34px; border-radius:10px}
+.topbar .brand-mark svg{width:19px; height:19px}
+.topbar .brand-name{font-size:15px}
+.greet{display:flex; flex-direction:column; min-width:0}
+.greet-name{font-size:13.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.greet-role{font-size:11px; color:var(--ink3)}
+.spacer{flex:1}
+.chip{
+  display:inline-flex; align-items:center; gap:5px; height:23px; padding:0 9px; border-radius:7px;
+  font-size:11px; font-weight:600; background:var(--soft); color:var(--brand2); white-space:nowrap;
+}
+.chip.amber{background:var(--amberSoft); color:var(--amber)}
+.chip.grey{background:var(--greySoft); color:var(--grey)}
+.icon-btn{
+  width:34px; height:34px; border-radius:10px; border:1px solid var(--line); background:#fff;
+  display:grid; place-items:center; cursor:pointer;
+}
+.icon-btn svg{width:16px; height:16px; stroke:var(--ink2); fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+.icon-btn:hover{background:var(--soft2)}
+
+main.wrap{max-width:940px; margin:0 auto; padding:16px 16px 34px}
+.dayline{display:flex; align-items:baseline; gap:8px; margin:2px 2px 12px}
+.dayline .d{font-size:13px; font-weight:600}
+.dayline .t{font-size:12px; color:var(--ink3)}
+
+/* ---------- hero ---------- */
+.hero{
+  background:linear-gradient(160deg, var(--brand) 0%, var(--brand2) 100%); color:#fff; border-radius:20px;
+  padding:20px 20px 18px; box-shadow:0 14px 34px rgba(11,71,64,.22); position:relative; overflow:hidden;
+}
+.hero:after{content:""; position:absolute; inset-inline-end:-40px; top:-60px; width:190px; height:190px;
+  border-radius:50%; background:rgba(255,255,255,.06)}
+.hero .label{font-size:12px; opacity:.82; display:flex; align-items:center; gap:6px}
+.hero .big{display:flex; align-items:flex-end; gap:8px; margin-top:6px}
+.hero .n{font-size:42px; font-weight:700; line-height:1; letter-spacing:-1px}
+.hero .of{font-size:13px; opacity:.8; padding-bottom:5px}
+.bar{height:7px; border-radius:5px; background:rgba(255,255,255,.22); margin-top:15px; overflow:hidden}
+.bar > i{display:block; height:100%; background:#fff; border-radius:5px; transition:width .5s ease}
+.hero .sub{font-size:11.5px; opacity:.82; margin-top:9px; display:flex; justify-content:space-between; gap:10px}
+
+/* ---------- stats ---------- */
+.stats{display:grid; grid-template-columns:repeat(2, 1fr); gap:10px; margin-top:12px}
+.stat{background:var(--card); border:1px solid var(--line); border-radius:var(--r-sm); padding:12px 13px}
+.stat .k{font-size:11.5px; color:var(--ink3); display:flex; align-items:center; gap:6px}
+.stat .v{font-size:21px; font-weight:600; margin-top:3px; letter-spacing:-.4px}
+.stat .s{font-size:11px; color:var(--ink4); margin-top:1px}
+.dot{width:7px; height:7px; border-radius:50%; flex:none; background:var(--brand)}
+.dot.green{background:var(--green)} .dot.amber{background:var(--amber)} .dot.red{background:var(--red)} .dot.grey{background:var(--grey)}
+
+.money{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px}
+.mcard{background:var(--card); border:1px solid var(--line); border-radius:var(--r-sm); padding:13px}
+.mcard .k{font-size:11.5px; color:var(--ink3)}
+.mcard .v{font-size:20px; font-weight:600; margin-top:2px; letter-spacing:-.4px}
+.mcard .v small{font-size:11.5px; font-weight:500; color:var(--ink3); margin-inline-start:3px}
+.mcard .s{font-size:11px; color:var(--ink4); margin-top:1px}
+
+/* ---------- lists ---------- */
+.panel{background:var(--card); border:1px solid var(--line); border-radius:var(--r); margin-top:14px; overflow:hidden}
+.panel-h{display:flex; align-items:center; justify-content:space-between; gap:10px; padding:13px 15px 11px; border-bottom:1px solid var(--line2)}
+.panel-h h2{font-size:13.5px; font-weight:600}
+.panel-h .m{font-size:11.5px; color:var(--ink3)}
+.row{display:flex; align-items:center; gap:11px; padding:11px 15px; border-bottom:1px solid var(--line2)}
+.row:last-child{border-bottom:none}
+.row .when{width:56px; flex:none; display:flex; flex-direction:column}
+.row .when b{font-size:13px; font-weight:600}
+.row .when span{font-size:10.5px; color:var(--ink4)}
+.row .who{flex:1; min-width:0}
+.row .who b{font-size:13px; font-weight:600; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.row .who span{font-size:11px; color:var(--ink3)}
+.row .amt{font-size:12.5px; font-weight:600; white-space:nowrap}
+.row .amt span{display:block; font-size:10px; font-weight:600; text-align:end}
+.paid{color:var(--green)} .unpaid{color:var(--amber)}
+
+.empty{padding:26px 18px; text-align:center}
+.empty .ic{width:40px; height:40px; border-radius:12px; background:var(--soft); display:grid; place-items:center; margin:0 auto 10px}
+.empty .ic svg{width:20px; height:20px; stroke:var(--brand); fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
+.empty b{display:block; font-size:13px; font-weight:600}
+.empty p{font-size:12px; color:var(--ink3); margin-top:3px}
+
+.skel{height:14px; border-radius:6px; background:linear-gradient(90deg,#EEF2F0 25%,#F6F9F7 37%,#EEF2F0 63%);
+  background-size:400% 100%; animation:sh 1.3s ease infinite}
+@keyframes sh{0%{background-position:100% 0}100%{background-position:-100% 0}}
+
+.note{display:flex; gap:8px; align-items:flex-start; background:var(--soft2); border:1px solid #D9E7E2;
+  border-radius:12px; padding:10px 12px; font-size:11.5px; color:var(--brand2); margin-top:14px}
+.note svg{width:14px; height:14px; flex:none; margin-top:1px; stroke:var(--brand); fill:none; stroke-width:1.9; stroke-linecap:round}
+.foot{font-size:11px; color:var(--ink4); text-align:center; margin-top:20px}
+
+/* ---------- wider screens ---------- */
+@media (min-width:720px){
+  body{font-size:14.5px}
+  main.wrap{padding:22px 20px 44px}
+  .topbar-in{padding:12px 20px}
+  .hero{padding:26px 26px 22px}
+  .hero .n{font-size:54px}
+  .stats{grid-template-columns:repeat(4, 1fr)}
+  .grid2{display:grid; grid-template-columns:1.25fr 1fr; gap:14px; align-items:start}
+  .grid2 .panel{margin-top:14px}
+  .signin-card{padding:34px 30px 26px}
+  .signin-title{font-size:26px}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none !important; transition:none !important}}

@@ -1,0 +1,137 @@
+/* dashboard.js - draws the day for whoever is signed in. Every number comes from Data.dashboard(), which comes from
+   the backend: nothing here decides what a person may see. */
+(function () {
+  'use strict';
+
+  var MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+  var DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+  function el(id) { return document.getElementById(id); }
+  function num(n) { return Number(n || 0).toLocaleString('en-US'); }
+  function egp(n) { return num(n) + ' ج.م'; }
+  function parts(iso) { var p = String(iso || '').split('-'); return { y: p[0], m: Number(p[1]), d: Number(p[2]) }; }
+  function dateLabel(iso) { var p = parts(iso); return p.d ? p.d + ' ' + (MONTHS[p.m - 1] || '') + ' ' + p.y : ''; }
+  function dayOf(iso) { var p = parts(iso); return p.d ? DAYS[new Date(p.y + '-' + ('0' + p.m).slice(-2) + '-' + ('0' + p.d).slice(-2) + 'T12:00:00').getDay()] : ''; }
+  function clock(hhmm) {
+    var p = String(hhmm || '').split(':');
+    var h = Number(p[0]);
+    if (!p.length || isNaN(h)) return '';
+    var suffix = h < 12 ? 'ص' : 'م';
+    var h12 = h % 12; if (h12 === 0) h12 = 12;
+    return h12 + ':' + p[1] + ' ' + suffix;
+  }
+  function relative(iso, today) {
+    if (iso === today) return 'النهارده';
+    var t = new Date(today + 'T12:00:00'), d = new Date(iso + 'T12:00:00');
+    if (Math.round((d - t) / 86400000) === 1) return 'بكرة';
+    return dayOf(iso);
+  }
+  function esc(s) {
+    return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function fail(text, detail) {
+    var wrap = document.querySelector('main.wrap');
+    wrap.innerHTML = '<section class="panel"><div class="empty">' +
+      '<div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M12 8h.01M11 12h1v4h1"></path></svg></div>' +
+      '<b>' + esc(text) + '</b><p>' + esc(detail || '') + '</p></div></section>';
+  }
+
+  function errorText(code) {
+    if (code === 'NOT_AUTHORIZED') return ['الحساب ده مش مسجل في النظام.', 'كلّم المدير يضيفك بالحساب ده، وبعدها ادخل تاني.'];
+    if (code === 'STORE_NOT_READY') return ['قاعدة بيانات المركز لسه مش متظبطة.', 'ملف البيانات أو أحد تبويباته ناقص. كلّم المدير.'];
+    if (code === 'USER_CONFIG_ERROR' || code === 'ROLE_INVALID' || code === 'EMPLOYEE_ID_MISSING') return ['في مشكلة في إعدادات حسابك.', 'كلّم المدير يظبط صلاحيتك أو رقم الموظف.'];
+    if (code === 'AUTH_UNAVAILABLE' || code === 'SERVER_ERROR' || code === 'BUSY') return ['الخدمة مش متاحة دلوقتي.', 'جرّب تحديث الصفحة بعد شوية.'];
+    return ['مش عارفين نحمّل بيانات النهارده.', '(' + code + ')'];
+  }
+
+  function statCard(k, v, s, dot) {
+    return '<div class="stat"><div class="k"><i class="dot ' + (dot || '') + '"></i>' + esc(k) + '</div>' +
+      '<div class="v tnum">' + esc(v) + '</div><div class="s">' + esc(s) + '</div></div>';
+  }
+
+  function render(d) {
+    var admin = d.scope === 'ADMIN';
+    var t = d.todayStats || {};
+    var m = d.money || {};
+    var me = d.me || {};
+
+    if (window.Data.isDemo()) {
+      var chip = el('demoChip');
+      if (chip) chip.className = 'chip amber';
+    }
+
+    el('meName').textContent = me.name || 'ميعاد';
+    el('meRole').textContent = admin ? 'مدير المركز' : ('موظف' + (me.room ? ' · ' + me.room : ''));
+    el('dayLabel').textContent = (d.weekday ? d.weekday + ' ' : '') + dateLabel(d.today);
+    el('dayDate').textContent = 'أسبوع المركز من ' + dateLabel(d.weekStart);
+
+    el('heroLabel').textContent = admin ? 'جلسات النهارده' : 'جلساتي النهارده';
+    el('heroN').textContent = num(t.sessions);
+    el('heroOf').textContent = 'من ' + num(t.capacity) + ' ميعاد';
+    var pct = t.capacity ? Math.min(100, Math.round((t.sessions / t.capacity) * 100)) : 0;
+    el('heroBar').style.width = pct + '%';
+    el('heroSub').textContent = num(t.open) + ' لسه فاضي';
+    el('heroSub2').textContent = admin
+      ? num(t.booked) + ' محجوز · ' + num(t.completed) + ' تم'
+      : (me.sharePct !== null && me.sharePct !== undefined ? 'نصيبك ' + num(me.sharePct) + '%' : num(t.booked) + ' محجوز');
+
+    el('stats').innerHTML =
+      statCard('محجوز', num(t.booked), 'لسه جاي', '') +
+      statCard('تم', num(t.completed), 'خلصت خلاص', 'green') +
+      statCard('لسه فاضي', num(t.open), 'من ' + num(t.capacity) + ' ميعاد', 'grey') +
+      statCard('ملغي / لم يحضر', num((t.cancelled || 0) + (t.noshow || 0)), 'النهارده', 'red');
+
+    el('money').innerHTML =
+      '<div class="mcard"><div class="k">' + (admin ? 'إيراد النهارده' : 'نصيبي النهارده') + '</div>' +
+      '<div class="v tnum">' + esc(egp(m.today)) + '</div><div class="s">' + num(m.todayPayments) + ' دفعة</div></div>' +
+      '<div class="mcard"><div class="k">' + (admin ? 'إيراد الأسبوع' : 'نصيبي الأسبوع ده') + '</div>' +
+      '<div class="v tnum">' + esc(egp(m.week)) + '</div><div class="s">' + num(m.weekPayments) + ' دفعة من السبت</div></div>';
+
+    el('nextTitle').textContent = admin ? 'الجلسات الجاية' : 'جلساتي الجاية';
+    el('nextMeta').textContent = (d.next && d.next.length) ? num(d.next.length) + ' جلسة' : '';
+    var list = el('nextList');
+    if (!d.next || !d.next.length) {
+      list.innerHTML = '<div class="empty">' +
+        '<div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16" rx="4"></rect><path d="M3 9.5h18M8 3v3M16 3v3"></path></svg></div>' +
+        '<b>مفيش جلسات جاية</b><p>' + (admin ? 'أول ما تتحجز جلسة هتظهر هنا.' : 'مفيش حجوزات عليك بعد كده.') + '</p></div>';
+    } else {
+      list.innerHTML = d.next.map(function (x) {
+        var paid = x.paid
+          ? '<span class="paid">مدفوع</span>'
+          : '<span class="unpaid">لسه</span>';
+        return '<div class="row">' +
+          '<div class="when"><b class="tnum">' + esc(clock(x.time)) + '</b><span>' + esc(relative(x.date, d.today)) + '</span></div>' +
+          '<div class="who"><b>' + esc(x.client || 'بدون اسم') + '</b><span>' + esc(x.room || '') + '</span></div>' +
+          '<div class="amt tnum">' + esc(egp(x.amount)) + paid + '</div></div>';
+      }).join('');
+    }
+
+    el('scopeText').textContent = admin
+      ? 'إنت شايف المركز كله: حجوزات كل الموظفين والغرف، والإيراد كامل.'
+      : 'إنت بتشوف حجوزاتك إنت بس ونصيبك من الإيراد. حجوزات باقي المركز مش ظاهرة لك.';
+    el('foot').textContent = 'آخر تحديث ' + clock(new Date().toTimeString().slice(0, 5)) + ' · البيانات من Google Sheets';
+  }
+
+  function load() {
+    var out = el('signOut');
+    if (out) out.addEventListener('click', function () { Data.signOut(); location.replace(window.CONFIG.SIGNIN_PAGE); });
+
+    if (!window.Data.isDemo() && !Data.hasToken()) { location.replace(window.CONFIG.SIGNIN_PAGE); return; }
+
+    Data.dashboard().then(render).catch(function (e) {
+      if (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN') {
+        Data.signOut();
+        location.replace(window.CONFIG.SIGNIN_PAGE);
+        return;
+      }
+      var msg = errorText(e.code);
+      fail(msg[0], msg[1]);
+    });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load);
+  else load();
+})();

@@ -1,5 +1,5 @@
 /**
- * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 10.
+ * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 11.
  *
  * Deploy as web app: Execute as = Me, Who has access = Anyone.
  * Required Script Property: GOOGLE_CLIENT_ID  (your OAuth Web client ID).
@@ -42,10 +42,15 @@
  *   shorter than its header, or holds a non-blank row with no ClientID, is USER_CONFIG_ERROR too: a broken
  *   configuration is never a crash and never a per-user answer, and never an empty list that looks like data.
  *
- * Throwaway test code: no business logic, no real data.
+ * PHASE 2 (Revision 11)
+ *   The product screens read through one action, `dashboard`. Every number in it comes from Store.gs, the single
+ *   module that owns application data. Authentication and authorization are unchanged: the action is in POLICY,
+ *   the scope comes from the signed-in user, and an employee's figures are their own rows only.
+ *
+ * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r10';
+var CODE_VERSION = 'auth-spike-r11';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -61,6 +66,7 @@ var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet ed
 // Default-deny policy: an action not listed here does not exist; a role not listed for an action is refused.
 var POLICY = {
   whoami:     ['ADMIN', 'EMPLOYEE'],
+  dashboard:  ['ADMIN', 'EMPLOYEE'],
   myClients:  ['EMPLOYEE'],
   getClient:  ['ADMIN', 'EMPLOYEE'],
   allClients: ['ADMIN']
@@ -434,6 +440,9 @@ function route_(action, payload, user) {
       return clients_().map(function (c) {
         return { clientId: c.ClientID, employeeId: c.EmployeeID, name: c.Name };
       });
+
+    case 'dashboard': // the product screens: every number comes from Store.gs
+      return storeDashboard_(user);
 
     default:
       throw fail_('UNKNOWN_ACTION');

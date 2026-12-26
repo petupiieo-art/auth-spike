@@ -1,5 +1,32 @@
 # Auth prototype change log
 
+## Phase 2 starts: the first two screens, and one module for the data (Revision 11)
+
+**One new action, `dashboard`, and one new file that owns every read and write of application data.**
+
+- **The action.** `dashboard` is in `POLICY` for both roles. The scope comes from the signed-in user, never from the
+  payload: an EMPLOYEE gets only rows whose `EmployeeID` is their own, and their money figures are their own share;
+  an ADMIN gets the whole place. Authentication and authorization are untouched; the action is one case in `route_`.
+- **`backend/Store.gs` is the single module.** Rooms, staff, bookings and money are read only through it, so moving
+  to a real database later means rewriting that file and nothing else. It owns its own workbook, named by the Script
+  Property `MEEAD_DB_ID`, with four tabs: Staff, Rooms, Bookings, Payments. A missing property, workbook, tab or
+  header answers `STORE_NOT_READY`: a configuration fault, never a screen of plausible zeros.
+- **Conventions the module enforces.** Dates are `yyyy-mm-dd` text and times `HH:mm` text, so no locale can reorder
+  them (a real date or time typed into the sheet is normalized on read); money is EGP; "now" is Africa/Cairo; the
+  week starts on Saturday. A booking status that is not SCHEDULED, COMPLETED, CANCELLED or NOSHOW counts as neither
+  booked nor completed, so a typo cannot make the day look fuller than it is. Open slots are capacity minus booked
+  and completed, never below zero.
+- **The screens.** `docs/preview/` holds the sign-in and the dashboard in Arabic RTL: one palette, one type scale,
+  Western digits, ج.م, 12-hour times with ص/م, and `assets/data.js` as the one module the front end reads through.
+  It points at a separate test deployment, not at the live one.
+- **Tests.** 250 checks in 14 groups, all passing. Group 14 is new: 22 checks for the dashboard, including employee
+  isolation, an unknown status, an overbooked day, a missing store, a renamed column, a time typed as a fraction of
+  a day, and the Saturday week boundary.
+- **Proven in the real project, not only in the harness.** Run from the editor against the real workbook and the
+  real Script Property, the action returned the shape the tests expect: `capacity 36`, `open 36`, zeroed money and
+  an empty `next` list for an empty store, with `today 2026-12-26`, `weekday السبت`.
+
+
 ## Unreleased (branch fix/clients-schema-fault)
 
 **T12 applied to the Clients sheet: a broken configuration is answered as a fault, never as data (Revision 10).**

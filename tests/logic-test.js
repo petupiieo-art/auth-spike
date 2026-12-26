@@ -4,7 +4,9 @@
 // sign-in, CORS, spreadsheet sharing or phones; those are the manual tests in the guide.
 const fs = require('fs'), vm = require('vm'), crypto = require('crypto'), path = require('path');
 const CODE_PATH = path.join(__dirname, '..', 'backend', 'Code.gs');
-const SRC = fs.readFileSync(CODE_PATH, 'utf8');
+const STORE_PATH = path.join(__dirname, '..', 'backend', 'Store.gs');
+// Both files run in one context: Store.gs is the data module Code.gs calls into.
+const SRC = fs.readFileSync(CODE_PATH, 'utf8') + '\n' + fs.readFileSync(STORE_PATH, 'utf8');
 const SHA = crypto.createHash('sha256').update(SRC).digest('hex');
 const EXPECTED_HEADERS = ['Email','GoogleSub','Role','EmployeeID','EmploymentStatus','AccessStatus'];
 const now = () => Math.floor(Date.now() / 1000);
@@ -54,7 +56,9 @@ const realToken = name => TOKENS[name] || name;
 // The backend reads the clock only through Date.now(), so a test can move that clock instead of waiting 65
 // real minutes to prove what an expired token replay does.
 function clockDate(clock) {
-  const D = function (v) { return new Date(v); };
+  // new Date() with no argument must read the test clock too, or a backend that asks for "now" gets an
+  // Invalid Date in the harness and only the harness sees it.
+  const D = function (v) { return arguments.length ? new Date(v) : new Date(clock.t); };
   D.now = () => clock.t;
   return D;
 }
@@ -72,11 +76,15 @@ function makeCtx(sheetsInit, props, opts) {
     getRange: (r, c) => ({ setNumberFormat() { return this; }, setValue(v) { rows[r-1][c-1] = v; } }) });
   const wrapped = {};
   Object.keys(sheets).forEach(n => { wrapped[n] = sheetFromRows(sheets[n]); });
+  const storeWrapped = {};
+  Object.keys(opts.store || {}).forEach(n => { storeWrapped[n] = sheetFromRows(opts.store[n]); });
   const ctx = vm.createContext({
     console, JSON, Math, Date: clockDate(clock), Number, String, Object, Array, Error, BigInt,
     Logger: { log() {} },
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({ getSheetByName: n => wrapped[n], insertSheet: n => newSheet(n) }),
+      // The product data lives in its own workbook (Script Property MEEAD_DB_ID), so a test can supply its tabs.
+      openById: id => { if (id !== 'DB1') throw new Error('no such spreadsheet'); return { getSheetByName: n => storeWrapped[n] || null }; },
       newDataValidation: () => ({ requireValueInList() { return this; }, setAllowInvalid() { return this; }, build() { return {}; } })
     },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
@@ -92,6 +100,17 @@ function makeCtx(sheetsInit, props, opts) {
       return { getResponseCode: () => 404, getContentText: () => '{}' };
     } },
     Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
+      // The backend formats "now" in Africa/Cairo; the mock follows the same timezone rules as production.
+      formatDate: (d, tz, fmt) => {
+        const dt = d instanceof Date ? d : new Date(d);
+        const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', hour12: false, weekday: 'short' }).formatToParts(dt);
+        const get = k => (parts.find(x => x.type === k) || {}).value;
+        if (fmt === 'yyyy-MM-dd') return get('year') + '-' + get('month') + '-' + get('day');
+        if (fmt === 'HH:mm') return (get('hour') === '24' ? '00' : get('hour')) + ':' + get('minute');
+        if (fmt === 'u') return ({ Mon: '1', Tue: '2', Wed: '3', Thu: '4', Fri: '5', Sat: '6', Sun: '7' })[get('weekday')];
+        return '';
+      },
       computeDigest: (a, s) => Array.from(crypto.createHash('sha256').update(s).digest()).map(b => b > 127 ? b - 256 : b),
       base64Decode: s => Array.from(Buffer.from(String(s), 'base64')).map(b => b > 127 ? b - 256 : b),
       newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes.map(b => b & 0xff)).toString('utf8') }) },
@@ -115,8 +134,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '18c408334623fa676f23164b1d34fcfbf4d359ecabfc2ddeb80bcb7ef7d9e68f';
-const EXPECTED_VERSION = 'auth-spike-r10';
+const EXPECTED_SHA = '701047bd9d1f2c2ca381bef15ad38d10bc66259e86cfc053ec87e997f74b8c50';
+const EXPECTED_VERSION = 'auth-spike-r11';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -491,6 +510,115 @@ t('a valid Clients sheet still answers normally', () => {
     && code(call(e, 'getClient', { clientId:'CLI-A1' }, 'tok-emp')) === 'OK'; });
 t('the Clients fault is not a per-user answer: the admin is refused too', () =>
   code(call(clientsSheet([['ID','Owner','Title']]), 'allClients', {}, 'tok-admin')) === 'USER_CONFIG_ERROR');
+
+G('14 Phase 2 dashboard: real numbers, from the session, never from the browser');
+// The product store is its own workbook; these fixtures are the four tabs the screens read.
+const STAFF = () => [['EmployeeID','Name','RoomID','EmployeeSharePct','Status'],
+  ['EMP-A','ياسمين','R1',70,'ACTIVE'],['EMP-B','منة','R2',65,'ACTIVE']];
+const ROOMS = () => [['RoomID','Name','OpenFrom','OpenTo'],['R1','غرفة 1','10:00','18:00'],['R2','غرفة 2','12:00','20:00']];
+const BOOK_HEAD = ['BookingID','Date','Time','DurationMin','RoomID','EmployeeID','ClientName','Status','Amount','Paid','Method','Notes'];
+const PAY_HEAD = ['PaymentID','Date','BookingID','Amount','Method','EmployeeID','EmployeeShare','AdminShare','RecordedAt'];
+const cairoIso = (offsetDays) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric',
+  month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + (offsetDays || 0) * 86400000));
+const cairoDow = () => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', weekday: 'short' })
+  .formatToParts(new Date()).find(x => x.type === 'weekday').value.replace(/Mon/, '1').replace(/Tue/, '2')
+  .replace(/Wed/, '3').replace(/Thu/, '4').replace(/Fri/, '5').replace(/Sat/, '6').replace(/Sun/, '7'));
+const weekStartIso = () => cairoIso(-((cairoDow() + 1) % 7));
+const BOOK = (o) => BOOK_HEAD.map(h => o[h] !== undefined ? o[h] : '');
+const PAY = (o) => PAY_HEAD.map(h => o[h] !== undefined ? o[h] : '');
+const BOOKINGS = () => [BOOK_HEAD,
+  BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'منة الله', Status:'COMPLETED', Amount:250, Paid:'TRUE' }),
+  BOOK({ BookingID:'B2', Date:cairoIso(0), Time:'23:30', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'يوسف', Status:'SCHEDULED', Amount:250, Paid:'FALSE' }),
+  BOOK({ BookingID:'B3', Date:cairoIso(0), Time:'13:00', RoomID:'R2', EmployeeID:'EMP-B', ClientName:'سلمى', Status:'SCHEDULED', Amount:400, Paid:'FALSE' }),
+  BOOK({ BookingID:'B4', Date:cairoIso(0), Time:'15:00', RoomID:'R2', EmployeeID:'EMP-B', ClientName:'هدى', Status:'CANCELLED', Amount:400, Paid:'FALSE' }),
+  BOOK({ BookingID:'B5', Date:cairoIso(1), Time:'10:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أميرة', Status:'SCHEDULED', Amount:250, Paid:'FALSE' }),
+  BOOK({ BookingID:'B6', Date:cairoIso(0), Time:'12:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'نور', Status:'DONE-ISH', Amount:250, Paid:'FALSE' })];
+const PAYMENTS = () => [PAY_HEAD,
+  PAY({ PaymentID:'P1', Date:cairoIso(0), BookingID:'B1', Amount:250, Method:'CASH', EmployeeID:'EMP-A', EmployeeShare:175, AdminShare:75 }),
+  PAY({ PaymentID:'P2', Date:cairoIso(0), BookingID:'B3', Amount:400, Method:'CASH', EmployeeID:'EMP-B', EmployeeShare:260, AdminShare:140 }),
+  PAY({ PaymentID:'P3', Date:weekStartIso(), BookingID:'B1', Amount:100, Method:'WALLET', EmployeeID:'EMP-A', EmployeeShare:70, AdminShare:30 }),
+  PAY({ PaymentID:'P4', Date:cairoIso(-((cairoDow() + 1) % 7) - 1), BookingID:'B1', Amount:900, Method:'CASH', EmployeeID:'EMP-A', EmployeeShare:630, AdminShare:270 })];
+const dashEnv = (o) => {
+  o = o || {};
+  return makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() },
+    { MEEAD_DB_ID: o.noDb ? '' : 'DB1' },
+    { store: o.store || { Staff: STAFF(), Rooms: ROOMS(), Bookings: BOOKINGS(), Payments: PAYMENTS() } });
+};
+const dash = (e, token) => call(e, 'dashboard', {}, token || 'tok-admin');
+t('the admin gets the whole place: today\'s five rows, counted by status', () => {
+  const r = dash(dashEnv());
+  return r.ok && r.data.scope === 'ADMIN' && r.data.todayStats.sessions === 5
+    && r.data.todayStats.booked === 2 && r.data.todayStats.completed === 1 && r.data.todayStats.cancelled === 1
+    && r.data.todayStats.noshow === 0; });
+t('the employee gets only their own rows (Employee Data Isolation holds on the new action)', () => {
+  const r = dash(dashEnv(), 'tok-emp');
+  return r.ok && r.data.scope === 'EMPLOYEE' && r.data.todayStats.sessions === 3
+    && r.data.todayStats.booked === 1 && r.data.todayStats.completed === 1; });
+t('a booking with an unknown status counts in the day but as neither booked nor completed', () => {
+  const r = dash(dashEnv());
+  return r.ok && r.data.todayStats.sessions === 5 && r.data.todayStats.booked + r.data.todayStats.completed === 3; });
+t('capacity comes from the rooms in scope: both rooms for the admin, only their own for the employee', () => {
+  const a = dash(dashEnv()), m = dash(dashEnv(), 'tok-emp');
+  return a.data.todayStats.capacity === 16 && m.data.todayStats.capacity === 8; });
+t('open slots are what is left', () => dash(dashEnv()).data.todayStats.open === 13);
+t('an overbooked day reports 0 open, not a minus', () => {
+  const store = { Staff: STAFF(), Rooms: [['RoomID','Name','OpenFrom','OpenTo'],['R1','غرفة 1','10:00','11:00']],
+    Bookings: [BOOK_HEAD, BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'10:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'x', Status:'SCHEDULED', Amount:1 }),
+      BOOK({ BookingID:'B2', Date:cairoIso(0), Time:'10:30', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'y', Status:'SCHEDULED', Amount:1 })],
+    Payments: [PAY_HEAD] };
+  return dash(dashEnv({ store: store })).data.todayStats.open === 0; });
+t('money: the admin sees what the place took, the employee sees their own share', () => {
+  const a = dash(dashEnv()), m = dash(dashEnv(), 'tok-emp');
+  return a.data.money.today === 750 && a.data.money.todayPayments === 3
+    && m.data.money.today === 245 && m.data.money.todayPayments === 2; });
+t('the week starts on Saturday: the week start is in, the day before it is out', () => {
+  const a = dash(dashEnv());
+  return a.data.weekStart === weekStartIso() && a.data.money.week === 750; });
+t('next sessions: scheduled only, in time order, the employee\'s own only', () => {
+  const a = dash(dashEnv()), m = dash(dashEnv(), 'tok-emp');
+  const key = x => x.date + ' ' + x.time;
+  const sorted = a.data.next.map(key).every((k, i, all) => i === 0 || all[i - 1] <= k);
+  const names = a.data.next.map(x => x.client);
+  return sorted && a.data.next.length <= 5
+    && names.indexOf('هدى') === -1 && names.indexOf('نور') === -1
+    && names.indexOf('أميرة') !== -1
+    && m.data.next.every(x => x.client === 'يوسف' || x.client === 'أميرة'); });
+t('a next row carries what the list shows: time, client, room name, amount, paid flag', () => {
+  const n = dash(dashEnv()).data.next.filter(x => x.client === 'أميرة')[0];
+  return !!n && n.time === '10:00' && n.room === 'غرفة 1' && n.amount === 250 && n.paid === false; });
+t('the employee\'s own name, room and share come from Staff, not from the request', () => {
+  const r = dash(dashEnv(), 'tok-emp');
+  return r.data.me.name === 'ياسمين' && r.data.me.room === 'غرفة 1' && r.data.me.sharePct === 70; });
+t('a forged scope in the payload changes nothing', () => {
+  const r = call(dashEnv(), 'dashboard', { role:'ADMIN', employeeId:'EMP-B', scope:'ADMIN' }, 'tok-emp');
+  return r.ok && r.data.scope === 'EMPLOYEE' && r.data.todayStats.sessions === 3; });
+t('dashboard needs a token like every other action', () => code(call(dashEnv(), 'dashboard', {}, null)) === 'NO_TOKEN');
+t('route_ refuses the dashboard to an unknown role', () => throwsCode(() => probe.ctx.route_('dashboard', {}, { role:'OWNER' })) === 'FORBIDDEN');
+t('an employee row with no EmployeeID is refused before any data is read', () =>
+  code(call(env([ADMIN(), EMP({ EmployeeID:'' })]), 'dashboard', {}, 'tok-emp')) === 'EMPLOYEE_ID_MISSING');
+t('no store configured -> STORE_NOT_READY, never a screen of zeros', () => code(dash(dashEnv({ noDb: true }))) === 'STORE_NOT_READY');
+t('a missing tab -> STORE_NOT_READY', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Bookings: BOOKINGS() };
+  return code(dash(dashEnv({ store: store }))) === 'STORE_NOT_READY'; });
+t('a renamed column -> STORE_NOT_READY', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: PAYMENTS(),
+    Bookings: [['ID','Date','Time','DurationMin','RoomID','EmployeeID','ClientName','Status','Amount','Paid','Method','Notes']] };
+  return code(dash(dashEnv({ store: store }))) === 'STORE_NOT_READY'; });
+t('a workbook that cannot be opened -> STORE_NOT_READY', () => {
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() }, { MEEAD_DB_ID: 'OTHER' }, { store: {} });
+  return code(dash(e)) === 'STORE_NOT_READY'; });
+t('a time typed as a fraction of a day reads as HH:mm', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
+    Bookings: [BOOK_HEAD, BOOK({ BookingID:'B2', Date:cairoIso(0), Time:0.5, RoomID:'R1', EmployeeID:'EMP-A', ClientName:'typed', Status:'SCHEDULED', Amount:1 })] };
+  return dash(dashEnv({ store: store })).data.next[0].time === '12:00'; });
+t('a blank row in the middle of a tab is ignored', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
+    Bookings: [BOOK_HEAD, BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'10:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'x', Status:'SCHEDULED', Amount:1 }),
+      ['','','','','','','','','','','',''], BOOK({ BookingID:'B2', Date:cairoIso(0), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'y', Status:'SCHEDULED', Amount:1 })] };
+  return dash(dashEnv({ store: store })).data.todayStats.sessions === 2; });
+t('Code.gs itself never opens a spreadsheet for product data (Store.gs owns it)', () => {
+  const code = fs.readFileSync(CODE_PATH, 'utf8');
+  return code.indexOf('openById') === -1 && code.indexOf('storeDashboard_') !== -1; });
 
 // ---- Report ----
 console.log('\nResults by group:');
