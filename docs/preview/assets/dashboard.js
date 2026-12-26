@@ -150,8 +150,17 @@
     if (list && !list.getAttribute('data-wired')) {
       list.setAttribute('data-wired', '1');
       list.addEventListener('click', function (ev) {
+        var rowEl = ev.target.closest ? ev.target.closest('.row') : null;
         var button = ev.target.closest ? ev.target.closest('.act') : null;
-        if (!button || !shown || !shown.next) return;
+        if (!button) {
+          // Opening a session from the dashboard: the whole record, and the actions, without leaving the page.
+          if (!rowEl || !shown || !shown.next) return;
+          var item = shown.next[Number(rowEl.getAttribute('data-i'))];
+          if (!item) return;
+          Detail.open(item, { onChanged: function () { refreshSoon(); } });
+          return;
+        }
+        if (!shown || !shown.next) return;
         var x = shown.next[Number(button.getAttribute('data-i'))];
         if (!x) return;
         var b = { bookingId: x.bookingId, status: 'SCHEDULED', paid: x.paid, amount: x.amount, method: x.method || '' };

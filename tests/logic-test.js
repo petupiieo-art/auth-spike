@@ -151,8 +151,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = 'f06aba7bda09ce3e42a33370ce72d7a872c4792dad8b3dc837a7df67c4f55ab6';
-const EXPECTED_VERSION = 'auth-spike-r29';
+const EXPECTED_SHA = 'abcb66bc813024439dd84402ce70320fc66c10558651232c4b67573904aa4c8d';
+const EXPECTED_VERSION = 'auth-spike-r30';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -533,7 +533,7 @@ G('14 Phase 2 dashboard: real numbers, from the session, never from the browser'
 const STAFF = () => [['EmployeeID','Name','RoomID','EmployeeSharePct','Status','BookingsTab'],
   ['EMP-A','ياسمين','R1',70,'ACTIVE','BookEMP-A'],['EMP-B','منة','R2',65,'ACTIVE','BookEMP-B']];
 const ROOMS = () => [['RoomID','Name','OpenFrom','OpenTo'],['R1','غرفة 1','10:00','18:00'],['R2','غرفة 2','12:00','20:00']];
-const BOOK_HEAD = ['BookingID','Date','Time','DurationMin','RoomID','EmployeeID','ClientName','Status','Amount','Paid','Method','Notes','PatientCode','PackageID'];
+const BOOK_HEAD = ['BookingID','Date','Time','DurationMin','RoomID','EmployeeID','ClientName','Status','Amount','Paid','Method','Notes','PatientCode','PackageID','CreatedBy'];
 const PACK_HEAD = ['PackageID','PatientCode','EmployeeID','Size','Price','PurchasedAt','ExpiresAt','Remaining','Status'];
 const PACK = (o) => PACK_HEAD.map(h => o[h] !== undefined ? o[h] : '');
 const PACKAGES = () => [PACK_HEAD];
@@ -1426,6 +1426,38 @@ t('marking the same session attended twice changes nothing the second time', () 
   const again = call(e, 'updateBooking', p, 'tok-admin');
   const rows = tabRows(e, 'EMP-B').filter(r => String(r[0]).trim() === added.data.bookingId);
   return again.ok && again.data.booking.status === 'COMPLETED' && rows.length === 1;
+});
+
+// ---- Opening one session: what it carries, and putting it back ----
+G('23 A session can be opened, and put back with one action');
+t('a new session records the account that wrote it', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  return r.ok && r.data.booking.recordedBy === 'gmail1@gmail.com';
+});
+t('a session carries the patient phone', () => {
+  const d = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data;
+  const b1 = d.bookings.filter(b => b.bookingId === 'B1')[0];
+  const pat = PATIENTS().filter(p => String(p[0]) === 'PT-0001')[0];
+  return !!b1 && typeof b1.patientPhone === 'string' && b1.patientPhone === pat[2];
+});
+t('the next list carries enough to open one', () => {
+  const d = call(bookEnv(), 'dashboard', {}, 'tok-admin').data;
+  const n = d.next[0];
+  return !!n && !!n.bookingId && typeof n.patientPhone === 'string' && typeof n.employeeName === 'string'
+    && n.status === 'SCHEDULED' && n.durationMin > 0;
+});
+t('a completed session goes back to booked', () => {
+  const e = bookEnv();
+  const done = call(e, 'updateBooking', { bookingId: 'B1', status: 'COMPLETED' }, 'tok-admin');
+  const back = call(e, 'updateBooking', { bookingId: 'B1', status: 'SCHEDULED' }, 'tok-admin');
+  return done.ok && back.ok && back.data.booking.status === 'SCHEDULED';
+});
+t('a cancelled session comes back to booked, and a taken slot is still refused', () => {
+  const e = bookEnv();
+  const back = call(e, 'updateBooking', { bookingId: 'B4', status: 'SCHEDULED' }, 'tok-admin');
+  const clash = call(e, 'updateBooking', { bookingId: 'B4', status: 'SCHEDULED', time: '13:00' }, 'tok-admin');
+  return back.ok && back.data.booking.status === 'SCHEDULED' && code(clash) === 'BOOKING_CLASH';
 });
 
 // ---- Report ----

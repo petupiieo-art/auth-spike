@@ -33,7 +33,7 @@ var STORE_PROP_DB = 'MEEAD_DB_ID';
 var STORE_STATUSES = ['SCHEDULED', 'COMPLETED', 'CANCELLED', 'NOSHOW'];
 var STORE_NEXT_LIMIT = 5;
 var STORE_BOOKING_HEADERS = ['BookingID', 'Date', 'Time', 'DurationMin', 'RoomID', 'EmployeeID', 'ClientName',
-                             'Status', 'Amount', 'Paid', 'Method', 'Notes', 'PatientCode', 'PackageID'];
+                             'Status', 'Amount', 'Paid', 'Method', 'Notes', 'PatientCode', 'PackageID', 'CreatedBy'];
 var STORE_TABS = {
   staff:    ['Staff',    ['EmployeeID', 'Name', 'RoomID', 'EmployeeSharePct', 'Status', 'BookingsTab']],
   rooms:    ['Rooms',    ['RoomID', 'Name', 'OpenFrom', 'OpenTo']],
@@ -97,6 +97,9 @@ function storeDashboard_(user) {
     return ka < kb ? -1 : ka > kb ? 1 : 0;
   }).slice(0, STORE_NEXT_LIMIT).map(function (b) {
     var room = storeRoom_(rooms, b.RoomID);
+    var who = storeStaff_(staff, String(b.EmployeeID || '').trim());
+    var pay = storePaymentFor_(b.BookingID);
+    // Everything the screen needs to open this session and act on it, so a tap costs no extra call.
     return {
       bookingId: String(b.BookingID).trim(),
       date: storeIso_(b.Date),
@@ -104,7 +107,18 @@ function storeDashboard_(user) {
       client: String(b.ClientName || '').trim(),
       room: room ? String(room.Name) : String(b.RoomID || '').trim(),
       amount: storeMoney_(b.Amount),
-      paid: storeBool_(b.Paid)
+      paid: storeBool_(b.Paid),
+      patientCode: String(b.PatientCode || '').trim(),
+      patientPhone: storePatientPhone_(b.PatientCode),
+      status: storeStatus_(b.Status),
+      durationMin: Number(b.DurationMin) || 60,
+      employeeId: String(b.EmployeeID || '').trim(),
+      employeeName: who ? String(who.Name || '').trim() : '',
+      recordedBy: String(b.CreatedBy || '').trim(),
+      method: String(b.Method || '').trim(),
+      paymentId: pay ? String(pay.PaymentID).trim() : '',
+      paidDate: pay ? storeIso_(pay.Date) : '',
+      paidAmount: pay ? storeMoney_(pay.Amount) : 0
     };
   });
 
@@ -1080,7 +1094,7 @@ function storeAddBooking_(user, payload) {
       BookingID: id, Date: input.date, Time: input.time, DurationMin: input.durationMin,
       RoomID: input.roomId, EmployeeID: input.employeeId, ClientName: input.clientName,
       Status: 'SCHEDULED', Amount: input.amount, Paid: 'FALSE', Method: '', Notes: '',
-      PatientCode: input.patientCode, PackageID: input.packageId || ''
+      PatientCode: input.patientCode, PackageID: input.packageId || '', CreatedBy: String(user.email || '')
     });
     if (input.packageId) storePackageSpend_(input.packageId, storeNow_().iso);
     storeCacheBust_();                     // the next read must be the sheet, not a copy from before the write
@@ -1088,7 +1102,8 @@ function storeAddBooking_(user, payload) {
     var wrote = {
       BookingID: id, Date: input.date, Time: input.time, DurationMin: input.durationMin, RoomID: input.roomId,
       EmployeeID: input.employeeId, ClientName: input.clientName, Status: 'SCHEDULED', Amount: input.amount,
-      Paid: 'FALSE', Method: '', Notes: '', PatientCode: input.patientCode, PackageID: input.packageId || ''
+      Paid: 'FALSE', Method: '', Notes: '', PatientCode: input.patientCode, PackageID: input.packageId || '',
+      CreatedBy: String(user.email || '')
     };
     return { bookingId: id, packageId: input.packageId || '', booking: storeBookingOut_(wrote, rooms, null) };
   } finally {
@@ -1269,6 +1284,14 @@ function storeBookingInput_(user, payload, rooms, rows, existing) {
   };
 }
 
+// The patient's phone, from the Patients tab, so a session can be opened and acted on without hunting for it.
+function storePatientPhone_(code) {
+  var n = storePatientNumber_(code);
+  if (n === null) return '';
+  var hit = storeRows_('patients').filter(function (p) { return storePatientNumber_(p.PatientCode) === n; })[0];
+  return hit ? String(hit.Phone || '').trim() : '';
+}
+
 function storeBookingOut_(b, rooms, payment) {
   var room = storeRoom_(rooms, b.RoomID);
   return {
@@ -1285,6 +1308,9 @@ function storeBookingOut_(b, rooms, payment) {
     amount: storeMoney_(b.Amount),
     paid: storeBool_(b.Paid),
     method: String(b.Method || '').trim(),
+    patientPhone: storePatientPhone_(b.PatientCode),
+    // Who put this session in, when the row says: rows written before the column existed leave it empty.
+    recordedBy: String(b.CreatedBy || '').trim(),
     // The payment behind the flag, when there is one, so the screen can show what was actually taken and when.
     paymentId: payment ? String(payment.PaymentID).trim() : '',
     paidDate: payment ? storeIso_(payment.Date) : '',

@@ -437,7 +437,12 @@
       var row = ev.target.closest ? ev.target.closest('.row') : null;
       if (!row || !state.data) return;
       var b = state.data.bookings[Number(row.getAttribute('data-i'))];
-      if (b) openSheet(b);
+      if (!b) return;
+      // The record first, with what can be done to it; the form is one more tap, from inside it.
+      Detail.open(b, {
+        onChanged: function (row2) { patchDay(row2); },
+        onEdit: function (row2) { openSheet(row2); }
+      });
     });
 
     state.today = new Date().toLocaleDateString('en-CA');
