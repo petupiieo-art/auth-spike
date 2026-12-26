@@ -1,5 +1,5 @@
 /**
- * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 8.
+ * AUTH SPIKE - Option C backend (Google Apps Script, bound to the test spreadsheet).  Revision 11.
  *
  * Deploy as web app: Execute as = Me, Who has access = Anyone.
  * Required Script Property: GOOGLE_CLIENT_ID  (your OAuth Web client ID).
@@ -38,16 +38,26 @@
  *
  * FAIL CLOSED
  *   A duplicate Email or GoogleSub anywhere in Users makes every request fail with USER_CONFIG_ERROR until fixed.
- *   A Users or Clients_Canary sheet that is missing, or has no header row, is USER_CONFIG_ERROR too: a broken
- *   configuration is never a crash and never a per-user answer.
+ *   A Users or Clients_Canary sheet that is missing, has no header row, is missing a required column, holds a row
+ *   shorter than its header, or holds a non-blank row with no ClientID, is USER_CONFIG_ERROR too: a broken
+ *   configuration is never a crash and never a per-user answer, and never an empty list that looks like data.
  *
- * Throwaway test code: no business logic, no real data.
+ * PHASE 2 (Revision 11)
+ *   The product screens read through one action, `dashboard`. Every number in it comes from Store.gs, the single
+ *   module that owns application data. Authentication and authorization are unchanged: the action is in POLICY,
+ *   the scope comes from the signed-in user, and an employee's figures are their own rows only.
+ *
+ * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r9';
+var CODE_VERSION = 'auth-spike-r27';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
+// Optional, additive: when the column exists its value is the name a screen shows. A sheet without it behaves
+// exactly as before, and the column is never read for any access decision.
+var USERS_OPTIONAL_HEADERS = ['DisplayName'];
+var CLIENTS_HEADERS = ['ClientID', 'EmployeeID', 'Name'];
 var ROLES = ['ADMIN', 'EMPLOYEE'];
 var JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 var JWKS_CACHE_KEY = 'google_jwks_v1';
@@ -59,6 +69,24 @@ var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet ed
 // Default-deny policy: an action not listed here does not exist; a role not listed for an action is refused.
 var POLICY = {
   whoami:     ['ADMIN', 'EMPLOYEE'],
+  dashboard:  ['ADMIN', 'EMPLOYEE'],
+  bookings:   ['ADMIN', 'EMPLOYEE'],
+  addBooking: ['ADMIN', 'EMPLOYEE'],
+  updateBooking: ['ADMIN', 'EMPLOYEE'],
+  payBooking: ['ADMIN', 'EMPLOYEE'],
+  unpayBooking: ['ADMIN', 'EMPLOYEE'],
+  backfillPayments: ['ADMIN'],
+  backfillPatients: ['ADMIN'],
+  migratePatientCodes: ['ADMIN'],
+  setShares: ['ADMIN'],
+  setupExpenses: ['ADMIN'],
+  expenses: ['ADMIN'],
+  addExpense: ['ADMIN'],
+  report: ['ADMIN'],
+  sellPackage: ['ADMIN', 'EMPLOYEE'],
+  packages: ['ADMIN', 'EMPLOYEE'],
+  patients:   ['ADMIN', 'EMPLOYEE'],
+  patientSearch: ['ADMIN', 'EMPLOYEE'],
   myClients:  ['EMPLOYEE'],
   getClient:  ['ADMIN', 'EMPLOYEE'],
   allClients: ['ADMIN']
@@ -99,6 +127,14 @@ function setupSpike() {
   // Triggers the one-time permission prompt for outbound requests (the key set is the only outbound call left).
   UrlFetchApp.fetch(JWKS_URL, { muteHttpExceptions: true });
   Logger.log('Setup done (' + CODE_VERSION + '). Now edit the Users sheet and set GOOGLE_CLIENT_ID in Script Properties.');
+}
+
+// ONE-TIME, run from the editor: a payment row for every session already marked paid that has none. Safe to run
+// twice. It runs as an admin and touches only MEEAD_DB.
+function runBackfillPayments() {
+  var result = storeBackfillPayments_({ role: 'ADMIN', email: Session.getEffectiveUser().getEmail(), employeeId: '' });
+  Logger.log('BACKFILL ' + JSON.stringify(result));
+  return result;
 }
 
 function setList_(range, values) {
@@ -199,7 +235,10 @@ function verifyIdToken_(token) {
   var exp = Number(claims.exp);
   if (!(exp * 1000 > Date.now())) throw fail_('INVALID_TOKEN');
 
-  var ident = { sub: String(claims.sub), email: String(claims.email).toLowerCase(), exp: exp };
+  // The display name is Google's own claim. It is never an authorization input: role and employeeId come from the
+  // Users sheet alone, and an employee's name comes from Staff.
+  var ident = { sub: String(claims.sub), email: String(claims.email).toLowerCase(), exp: exp,
+                name: String(claims.name || '').trim() };
   var ttl = Math.min(IDENTITY_TTL_SECONDS, Math.floor(exp - Date.now() / 1000));
   if (ttl > 0) cache.put(key, JSON.stringify(ident), ttl);
   return ident;
@@ -336,6 +375,8 @@ function authorize_(ident) {
       if (col[n] === -1) throw fail_('USER_CONFIG_ERROR');
     });
     if (h.indexOf('Status') !== -1) throw fail_('USER_CONFIG_ERROR');
+    // DisplayName is optional: absent means every row falls back to the Google name, as before.
+    var dnCol = h.indexOf('DisplayName');
 
     // Read records and fail closed on duplicates anywhere (never "first match wins").
     var records = [], seenEmail = Object.create(null), seenSub = Object.create(null);
@@ -345,7 +386,8 @@ function authorize_(ident) {
         email: String(rows[i][col.Email]).trim().toLowerCase(),
         sub: String(rows[i][col.GoogleSub]).trim(),
         role: String(rows[i][col.Role]),                 // exact value: no trimming, no case folding
-        employeeId: String(rows[i][col.EmployeeID]).trim()
+        employeeId: String(rows[i][col.EmployeeID]).trim(),
+        displayName: dnCol === -1 ? '' : String(rows[i][dnCol] || '').trim()
       };
       if (!rec.email && !rec.sub && !rec.role.trim() && !rec.employeeId) continue; // blank row
       if (rec.email) { if (seenEmail[rec.email]) throw fail_('USER_CONFIG_ERROR'); seenEmail[rec.email] = true; }
@@ -383,6 +425,8 @@ function authorize_(ident) {
     var user = {
       email: ident.email,
       sub: ident.sub,
+      name: ident.name || '',
+      displayName: match.displayName || '',
       role: match.role,
       employeeId: match.role === 'EMPLOYEE' ? match.employeeId : '',
       suspensionEnforced: enforceAccess
@@ -403,7 +447,10 @@ function route_(action, payload, user) {
   switch (action) {
     case 'whoami':
       return {
+        // The running revision, so a screen (or a person checking a deployment) can see which build answered.
+        version: CODE_VERSION,
         email: user.email,
+        name: storeDisplayNameSafe_(user),
         role: user.role,
         employeeId: user.employeeId,
         suspensionEnforced: !!user.suspensionEnforced,
@@ -433,6 +480,61 @@ function route_(action, payload, user) {
         return { clientId: c.ClientID, employeeId: c.EmployeeID, name: c.Name };
       });
 
+    case 'dashboard': // the product screens: every number comes from Store.gs
+      return storeDashboard_(user);
+
+    case 'bookings':
+      return storeBookings_(user, payload.date);
+
+    case 'patients':        // the employee's own list; the admin sees every patient and whose it is
+      return storePatientList_(user);
+
+    case 'patientSearch':   // a code matches exactly, a name comes back as a list to pick from
+      return { results: storePatientSearch_(user, payload.q) };
+
+    case 'backfillPatients':
+      return storeBackfillPatients_(user);
+
+    case 'migratePatientCodes':   // one-off: plain numbers for every patient, and every session moved with them
+      return storeMigratePatientCodes_(user);
+
+    case 'setShares':       // an employee's percentage and their existing payment rows move together
+      return storeSetShares_(user, payload);
+
+    case 'setupExpenses':   // create the المصروفات tab once, with the nine categories' headers
+      return storeSetupExpenses_(user);
+
+    case 'expenses':        // the centre's spending for a period; admin only
+      return storeExpenses_(user, payload);
+
+    case 'addExpense':
+      return storeAddExpense_(user, payload);
+
+    case 'report':          // revenue, shares, expenses and the net for any period, from the same rows
+      return storeReport_(user, payload);
+
+    case 'sellPackage':     // 2, 4 or 8 sessions, priced at the sale, three months or open
+      return storeSellPackage_(user, payload);
+
+    case 'packages':        // the packages this person may see: their own patients, or all of them for the admin
+      return storePackages_(user, payload);
+
+    case 'addBooking':
+      return storeAddBooking_(user, payload);
+
+    case 'updateBooking':
+      return storeUpdateBooking_(user, payload);
+
+    case 'payBooking': // the money for one session: one payment row, the split worked out in Store.gs
+      return storeSettleBooking_(user, { bookingId: payload.bookingId },
+        { amount: payload.amount, method: payload.method, date: payload.date });
+
+    case 'unpayBooking': // undo the money, leave the session alone
+      return storeUnsettleBooking_(user, payload.bookingId);
+
+    case 'backfillPayments': // one-time, admin only: a payment row for every session marked paid that has none
+      return storeBackfillPayments_(user);
+
     default:
       throw fail_('UNKNOWN_ACTION');
   }
@@ -440,16 +542,35 @@ function route_(action, payload, user) {
 
 /* ---------- helpers ---------- */
 
+// The Clients sheet is held to the same rule as the Users sheet: a broken configuration is answered as a
+// configuration fault, never as a normal answer. A missing sheet, no header row, a missing column, a short row or
+// a row with no ClientID is USER_CONFIG_ERROR. Reading it leniently would be worse than an error: a renamed column
+// answers every client as {} and a blank sheet answers an empty list, both of which look like real data.
 function clients_() {
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CLIENTS);
   if (!sh) throw fail_('USER_CONFIG_ERROR'); // a missing canary sheet is a configuration fault, not a crash
   var rows = sh.getDataRange().getValues();
-  var h = rows[0];
-  return rows.slice(1).map(function (r) {
-    var o = {};
-    h.forEach(function (name, i) { o[name] = String(r[i]); });
-    return o;
+  if (!rows.length || !rows[0] || !rows[0].length) throw fail_('USER_CONFIG_ERROR'); // no header row at all
+
+  var h = rows[0].map(function (x) { return String(x).trim(); });
+  var col = {}, width = 0;
+  CLIENTS_HEADERS.forEach(function (n) {
+    col[n] = h.indexOf(n);
+    if (col[n] === -1) throw fail_('USER_CONFIG_ERROR');
+    if (col[n] + 1 > width) width = col[n] + 1;
   });
+
+  var out = [];
+  for (var i = 1; i < rows.length; i++) {
+    var r = rows[i] || [];
+    if (r.length < width) throw fail_('USER_CONFIG_ERROR'); // a row that is missing a cell is not a blank cell
+    var o = {};
+    CLIENTS_HEADERS.forEach(function (n) { o[n] = String(r[col[n]] === undefined ? '' : r[col[n]]).trim(); });
+    if (!o.ClientID && !o.EmployeeID && !o.Name) continue; // blank row
+    if (!o.ClientID) throw fail_('USER_CONFIG_ERROR');     // a client that cannot be addressed is a fault
+    out.push(o);
+  }
+  return out;
 }
 
 function fail_(code) {

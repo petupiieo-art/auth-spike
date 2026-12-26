@@ -4,7 +4,9 @@
 // sign-in, CORS, spreadsheet sharing or phones; those are the manual tests in the guide.
 const fs = require('fs'), vm = require('vm'), crypto = require('crypto'), path = require('path');
 const CODE_PATH = path.join(__dirname, '..', 'backend', 'Code.gs');
-const SRC = fs.readFileSync(CODE_PATH, 'utf8');
+const STORE_PATH = path.join(__dirname, '..', 'backend', 'Store.gs');
+// Both files run in one context: Store.gs is the data module Code.gs calls into.
+const SRC = fs.readFileSync(CODE_PATH, 'utf8') + '\n' + fs.readFileSync(STORE_PATH, 'utf8');
 const SHA = crypto.createHash('sha256').update(SRC).digest('hex');
 const EXPECTED_HEADERS = ['Email','GoogleSub','Role','EmployeeID','EmploymentStatus','AccessStatus'];
 const now = () => Math.floor(Date.now() / 1000);
@@ -29,6 +31,7 @@ const TOKENS = {
   'tok-admin': jwt(tk({ sub:'900', email:'gmail1@gmail.com' })),
   'tok-emp': jwt(tk({ sub:'111', email:'gmail2@gmail.com' })),
   'tok-emp-renamed': jwt(tk({ sub:'111', email:'gmail2-renamed@gmail.com' })),
+  'tok-admin-named': jwt(tk({ sub:'900', email:'gmail1@gmail.com', name:'ياسين اشرف' })),
   'tok-emp-other-sub': jwt(tk({ sub:'222', email:'gmail2@gmail.com' })),
   'tok-stranger': jwt(tk({ sub:'333', email:'stranger@gmail.com' })),
   'tok-wrong-aud': jwt(tk({ aud:'OTHER', sub:'111', email:'gmail2@gmail.com' })),
@@ -41,7 +44,10 @@ const TOKENS = {
   'tok-unknown-kid': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { kid: 'a-kid-google-never-published' }),
   'tok-alg-none': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'none', kid: TEST_KID }, noSig: true }),
   'tok-alg-hs256': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'HS256', kid: TEST_KID } }),
-  'tok-no-kid': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'RS256', typ:'JWT' } })
+  'tok-no-kid': jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { header: { alg:'RS256', typ:'JWT' } }),
+  // exp: undefined is dropped by JSON.stringify, so this token really carries no exp claim.
+  'tok-no-exp': jwt(tk({ exp: undefined, sub:'111', email:'gmail2@gmail.com' })),
+  'tok-exp-not-a-number': jwt(tk({ exp: 'tomorrow', sub:'111', email:'gmail2@gmail.com' }))
 };
 // A valid token with one character of its signature changed.
 TOKENS['tok-tampered'] = (() => { const t = TOKENS['tok-emp']; const i = t.length - 2;
@@ -51,7 +57,9 @@ const realToken = name => TOKENS[name] || name;
 // The backend reads the clock only through Date.now(), so a test can move that clock instead of waiting 65
 // real minutes to prove what an expired token replay does.
 function clockDate(clock) {
-  const D = function (v) { return new Date(v); };
+  // new Date() with no argument must read the test clock too, or a backend that asks for "now" gets an
+  // Invalid Date in the harness and only the harness sees it.
+  const D = function (v) { return arguments.length ? new Date(v) : new Date(clock.t); };
   D.now = () => clock.t;
   return D;
 }
@@ -65,15 +73,34 @@ function makeCtx(sheetsInit, props, opts) {
     setDataValidation() { return this; }, setNote() { return this; }, setValue() { return this; }
   });
   const newSheet = name => ({ clear() {}, getRange: () => rangeObj(name) });
-  const sheetFromRows = rows => ({ getDataRange: () => ({ getValues: () => rows.map(r => r.slice()) }),
-    getRange: (r, c) => ({ setNumberFormat() { return this; }, setValue(v) { rows[r-1][c-1] = v; } }) });
+  const sheetFromRows = rows => ({
+    getDataRange: () => ({ getValues: () => rows.map(r => r.slice()) }),
+    getLastRow: () => rows.length,
+    getLastColumn: () => rows.reduce((n, r) => Math.max(n, r.length), 0),
+    getRange: (r, c, nr, nc) => ({
+      setNumberFormat() { return this; },
+      // Sheets keeps a cell whose text was written with a leading apostrophe as that text, without the marker.
+      setValue(v) { rows[r-1][c-1] = typeof v === 'string' && v.charAt(0) === "'" ? v.slice(1) : v; return this; },
+      getValues() { const out = []; for (let i = 0; i < (nr || 1); i++) { const row = rows[r-1+i] || []; const line = [];
+        for (let j = 0; j < (nc || 1); j++) line.push(row[c-1+j] === undefined ? '' : row[c-1+j]); out.push(line); } return out; },
+      clearContent() { for (let i = 0; i < (nr || 1); i++) { const row = rows[r-1+i]; if (!row) continue;
+        for (let j = 0; j < (nc || 1); j++) row[c-1+j] = ''; } return this; },
+      setValues(v) { for (let i = 0; i < v.length; i++) { const ri = r-1+i; if (!rows[ri]) rows[ri] = [];
+        for (let j = 0; j < v[i].length; j++) { const cell = v[i][j];
+          rows[ri][c-1+j] = typeof cell === 'string' && cell.charAt(0) === "'" ? cell.slice(1) : cell; } } return this; }
+    })
+  });
   const wrapped = {};
   Object.keys(sheets).forEach(n => { wrapped[n] = sheetFromRows(sheets[n]); });
+  const storeWrapped = {};
+  Object.keys(opts.store || {}).forEach(n => { storeWrapped[n] = sheetFromRows(opts.store[n]); });
   const ctx = vm.createContext({
     console, JSON, Math, Date: clockDate(clock), Number, String, Object, Array, Error, BigInt,
     Logger: { log() {} },
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({ getSheetByName: n => wrapped[n], insertSheet: n => newSheet(n) }),
+      // The product data lives in its own workbook (Script Property MEEAD_DB_ID), so a test can supply its tabs.
+      openById: id => { if (id !== 'DB1') throw new Error('no such spreadsheet'); return { getSheetByName: n => storeWrapped[n] || null }; },
       newDataValidation: () => ({ requireValueInList() { return this; }, setAllowInvalid() { return this; }, build() { return {}; } })
     },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
@@ -89,9 +116,21 @@ function makeCtx(sheetsInit, props, opts) {
       return { getResponseCode: () => 404, getContentText: () => '{}' };
     } },
     Utilities: { DigestAlgorithm: { SHA_256: 1 }, Charset: { UTF_8: 1 },
+      // The backend formats "now" in Africa/Cairo; the mock follows the same timezone rules as production.
+      formatDate: (d, tz, fmt) => {
+        const dt = d instanceof Date ? d : new Date(d);
+        const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', hour12: false, weekday: 'short' }).formatToParts(dt);
+        const get = k => (parts.find(x => x.type === k) || {}).value;
+        if (fmt === 'yyyy-MM-dd') return get('year') + '-' + get('month') + '-' + get('day');
+        if (fmt === 'HH:mm') return (get('hour') === '24' ? '00' : get('hour')) + ':' + get('minute');
+        if (fmt === 'u') return ({ Mon: '1', Tue: '2', Wed: '3', Thu: '4', Fri: '5', Sat: '6', Sun: '7' })[get('weekday')];
+        return '';
+      },
       computeDigest: (a, s) => Array.from(crypto.createHash('sha256').update(s).digest()).map(b => b > 127 ? b - 256 : b),
       base64Decode: s => Array.from(Buffer.from(String(s), 'base64')).map(b => b > 127 ? b - 256 : b),
-      newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes.map(b => b & 0xff)).toString('utf8') }) },
+      newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes.map(b => b & 0xff)).toString('utf8') }),
+      getUuid: () => crypto.randomUUID() },
     ContentService: { MimeType: { JSON: 1 }, createTextOutput: s => ({ text: s, setMimeType() { return this; } }) },
     Session: { getActiveUser: () => ({ getEmail: () => '' }) }
   });
@@ -112,8 +151,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '72813391ab8aff090faec665e535484c79cac15ccd075d4200dcb4e8a8724175';
-const EXPECTED_VERSION = 'auth-spike-r9';
+const EXPECTED_SHA = '84ad7821ee7ad28d1a3da0f60f8ae2f2e7cc53c839ffaa407095198a1e9ce5fb';
+const EXPECTED_VERSION = 'auth-spike-r27';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -340,6 +379,9 @@ t('T12: a broken configuration is USER_CONFIG_ERROR, never NOT_AUTHORIZED', () =
   const h = H.filter(n => n !== 'Role'), idx = H.indexOf('Role');
   const missingColumn = env([EMP().filter((_, i) => i !== idx)], {}, h);
   return [duplicate, headerless, noSheet, missingColumn].every(e => code(call(e, 'whoami', {}, 'tok-emp')) === 'USER_CONFIG_ERROR'); });
+t('T12: an empty roster (header row only) is NOT_AUTHORIZED, not a configuration fault', () => {
+  const e = makeCtx({ Users: [H.slice()], Clients_Canary: CLIENTS() }, {});
+  return code(call(e, 'whoami', {}, 'tok-emp')) === 'NOT_AUTHORIZED'; });
 t('T12: a missing Clients_Canary sheet is USER_CONFIG_ERROR, not a crash', () => {
   const e = makeCtx({ Users: [H.slice(), ['gmail2@gmail.com','111','EMPLOYEE','EMP-A','ACTIVE','ACTIVE']] }, {});
   return code(call(e, 'myClients', {}, 'tok-emp')) === 'USER_CONFIG_ERROR'; });
@@ -358,6 +400,10 @@ t('T15: a cached identity is not served past the token\'s own exp (the cache can
   const cached = JSON.parse(e.cache[cacheKey('tok-emp')]);
   clock.t = (cached.exp + 1) * 1000;                      // one second past the token's exp, entry still in the cache
   return cached.exp > 0 && code(call(e, 'whoami', {}, 'tok-emp')) === 'INVALID_TOKEN'; });
+t('T15: a token with no exp claim is refused (no expiry must never mean no expiry)', () =>
+  code(call(env([ADMIN(), EMP()]), 'whoami', {}, 'tok-no-exp')) === 'INVALID_TOKEN');
+t('T15: a token whose exp is not a number is refused', () =>
+  code(call(env([ADMIN(), EMP()]), 'whoami', {}, 'tok-exp-not-a-number')) === 'INVALID_TOKEN');
 t('T15: a stale cache entry does not break a token Google still accepts', () => {
   const e = env([ADMIN(), EMP()]);
   e.cache[cacheKey('tok-emp')] = JSON.stringify({ sub:'111', email:'gmail2@gmail.com', exp: now() - 60 });
@@ -452,6 +498,848 @@ t('no request makes a tokeninfo call any more: the only outbound URL is the key 
   call(e, 'whoami', {}, 'tok-emp'); call(e, 'whoami', {}, 'garbage'); call(e, 'whoami', {}, 'tok-tampered');
   return seen.length > 0 && seen.every(u => u.indexOf('oauth2/v3/certs') !== -1); });
 t('the backend source contains no tokeninfo call at all', () => SRC.indexOf('tokeninfo') === -1);
+
+G('13 A broken Clients sheet is a configuration fault, never a plausible answer (T12, Clients side)');
+const clientsSheet = rows => makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: rows }, {});
+t('an empty Clients sheet answers USER_CONFIG_ERROR, not an empty client list', () =>
+  code(call(clientsSheet([]), 'myClients', {}, 'tok-emp')) === 'USER_CONFIG_ERROR');
+t('a Clients sheet with a renamed column answers USER_CONFIG_ERROR, never one {} per client', () => {
+  const r = call(clientsSheet([['ID','Owner','Title'],['CLI-A1','EMP-A','CANARY-A-Alice']]), 'allClients', {}, 'tok-admin');
+  return !r.ok && r.error.code === 'USER_CONFIG_ERROR' && r.data === undefined; });
+for (const missing of ['ClientID','EmployeeID','Name']) t(`a Clients sheet with no ${missing} column answers USER_CONFIG_ERROR`, () => {
+  const h = ['ClientID','EmployeeID','Name'].filter(n => n !== missing);
+  const row = ['CLI-A1','EMP-A','CANARY-A-Alice'].filter((_, i) => ['ClientID','EmployeeID','Name'][i] !== missing);
+  return code(call(clientsSheet([h, row]), 'myClients', {}, 'tok-emp')) === 'USER_CONFIG_ERROR'; });
+t('a short row answers USER_CONFIG_ERROR instead of leaking "undefined" into a name', () =>
+  code(call(clientsSheet([['ClientID','EmployeeID','Name'],['CLI-A1','EMP-A']]), 'allClients', {}, 'tok-admin')) === 'USER_CONFIG_ERROR');
+t('a row with no ClientID answers USER_CONFIG_ERROR', () =>
+  code(call(clientsSheet([['ClientID','EmployeeID','Name'],['','EMP-A','CANARY-A-Alice']]), 'allClients', {}, 'tok-admin')) === 'USER_CONFIG_ERROR');
+t('blank rows are skipped and the real rows still read', () => {
+  const r = call(clientsSheet([['ClientID','EmployeeID','Name'],['','',''],['CLI-A1','EMP-A','CANARY-A-Alice']]), 'myClients', {}, 'tok-emp');
+  return r.ok && r.data.length === 1 && r.data[0].name === 'CANARY-A-Alice'; });
+t('the extra columns a real sheet carries do not break it (headers are matched by name)', () => {
+  const r = call(clientsSheet([['Notes','ClientID','Name','EmployeeID'],['x','CLI-A1','CANARY-A-Alice','EMP-A']]), 'myClients', {}, 'tok-emp');
+  return r.ok && r.data.length === 1 && r.data[0].clientId === 'CLI-A1'; });
+t('a valid Clients sheet still answers normally', () => {
+  const e = clientsSheet(CLIENTS());
+  return code(call(e, 'myClients', {}, 'tok-emp')) === 'OK'
+    && call(e, 'allClients', {}, 'tok-admin').data.length === 5
+    && code(call(e, 'getClient', { clientId:'CLI-A1' }, 'tok-emp')) === 'OK'; });
+t('the Clients fault is not a per-user answer: the admin is refused too', () =>
+  code(call(clientsSheet([['ID','Owner','Title']]), 'allClients', {}, 'tok-admin')) === 'USER_CONFIG_ERROR');
+
+G('14 Phase 2 dashboard: real numbers, from the session, never from the browser');
+// The product store is its own workbook; these fixtures are the four tabs the screens read.
+const STAFF = () => [['EmployeeID','Name','RoomID','EmployeeSharePct','Status','BookingsTab'],
+  ['EMP-A','ياسمين','R1',70,'ACTIVE','BookEMP-A'],['EMP-B','منة','R2',65,'ACTIVE','BookEMP-B']];
+const ROOMS = () => [['RoomID','Name','OpenFrom','OpenTo'],['R1','غرفة 1','10:00','18:00'],['R2','غرفة 2','12:00','20:00']];
+const BOOK_HEAD = ['BookingID','Date','Time','DurationMin','RoomID','EmployeeID','ClientName','Status','Amount','Paid','Method','Notes','PatientCode','PackageID'];
+const PACK_HEAD = ['PackageID','PatientCode','EmployeeID','Size','Price','PurchasedAt','ExpiresAt','Remaining','Status'];
+const PACK = (o) => PACK_HEAD.map(h => o[h] !== undefined ? o[h] : '');
+const PACKAGES = () => [PACK_HEAD];
+const PAT_HEAD = ['PatientCode','Name','Phone','EmployeeID','CreatedAt'];
+const PAT = (o) => PAT_HEAD.map(h => o[h] !== undefined ? o[h] : '');
+// Each patient belongs to the employee who registered them.
+const PATIENTS = () => [PAT_HEAD,
+  PAT({ PatientCode:'PT-0001', Name:'منة الله', EmployeeID:'EMP-A' }),
+  PAT({ PatientCode:'PT-0002', Name:'يوسف', EmployeeID:'EMP-A' }),
+  PAT({ PatientCode:'PT-0003', Name:'أميرة', EmployeeID:'EMP-A' }),
+  PAT({ PatientCode:'PT-0004', Name:'نور', EmployeeID:'EMP-A' }),
+  PAT({ PatientCode:'PT-0005', Name:'سلمى', EmployeeID:'EMP-B' }),
+  PAT({ PatientCode:'PT-0006', Name:'هدى', EmployeeID:'EMP-B' })];
+const PAY_HEAD = ['PaymentID','Date','BookingID','Amount','Method','EmployeeID','EmployeeShare','AdminShare','RecordedAt'];
+const cairoIso = (offsetDays) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric',
+  month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + (offsetDays || 0) * 86400000));
+const cairoDow = () => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', weekday: 'short' })
+  .formatToParts(new Date()).find(x => x.type === 'weekday').value.replace(/Mon/, '1').replace(/Tue/, '2')
+  .replace(/Wed/, '3').replace(/Thu/, '4').replace(/Fri/, '5').replace(/Sat/, '6').replace(/Sun/, '7'));
+const weekStartIso = () => cairoIso(-((cairoDow() + 1) % 7));
+const BOOK = (o) => BOOK_HEAD.map(h => o[h] !== undefined ? o[h] : '');
+const PAY = (o) => PAY_HEAD.map(h => o[h] !== undefined ? o[h] : '');
+const BOOKINGS = () => [BOOK_HEAD,
+  BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'منة الله', Status:'COMPLETED', Amount:250, Paid:'TRUE' }),
+  BOOK({ BookingID:'B2', Date:cairoIso(0), Time:'23:30', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'يوسف', Status:'SCHEDULED', Amount:250, Paid:'FALSE' }),
+  BOOK({ BookingID:'B3', Date:cairoIso(0), Time:'13:00', RoomID:'R2', EmployeeID:'EMP-B', ClientName:'سلمى', Status:'SCHEDULED', Amount:400, Paid:'FALSE' }),
+  BOOK({ BookingID:'B4', Date:cairoIso(0), Time:'15:00', RoomID:'R2', EmployeeID:'EMP-B', ClientName:'هدى', Status:'CANCELLED', Amount:400, Paid:'FALSE' }),
+  BOOK({ BookingID:'B5', Date:cairoIso(1), Time:'10:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أميرة', Status:'SCHEDULED', Amount:250, Paid:'FALSE' }),
+  BOOK({ BookingID:'B6', Date:cairoIso(0), Time:'12:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'نور', Status:'DONE-ISH', Amount:250, Paid:'FALSE' })];
+// Each employee keeps their sessions in their own tab, and Staff says which tab is whose. These fixtures describe
+// sessions flat and this splits them into those tabs, so a test still reads as the situation it describes.
+const tabsFor = (bookRows, staffRows) => {
+  const head = bookRows[0], ei = head.indexOf('EmployeeID'), out = {};
+  // Every employee named in Staff has a tab, even before anything is booked into it.
+  const rows = staffRows || STAFF();
+  const si = rows[0].indexOf('EmployeeID');
+  rows.slice(1).forEach(r => {
+    const id = String(r[si] || '').trim();
+    if (id) out['Book' + id] = [head.slice()];
+  });
+  bookRows.slice(1).forEach(r => {
+    const id = String(r[ei] || 'EMP-A').trim() || 'EMP-A';
+    if (!out['Book' + id]) out['Book' + id] = [head.slice()];
+    out['Book' + id].push(r);
+  });
+  return out;
+};
+const EXP_HEAD = ['ExpenseID','Date','Month','Item','Category','Amount','Method','Notes'];
+const EXP = (o) => EXP_HEAD.map(h => o[h] !== undefined ? o[h] : '');
+const EXPENSES = () => [EXP_HEAD,
+  EXP({ ExpenseID:'EXP-1', Date:cairoIso(0), Month:cairoIso(0).slice(0,7), Item:'إيجار الشهر', Category:'إيجار', Amount:1000, Method:'CASH' }),
+  EXP({ ExpenseID:'EXP-2', Date:cairoIso(0), Month:cairoIso(0).slice(0,7), Item:'نت', Category:'مرافق', Amount:300, Method:'CASH' })];
+const STORE = (o) => {
+  o = o || {};
+  const store = {};
+  store['المصروفات'] = o.expenses || EXPENSES();
+  store.Packages = o.packages || PACKAGES();
+  if (o.staff !== null) store.Staff = o.staff || STAFF();
+  if (o.rooms !== null) store.Rooms = o.rooms || ROOMS();
+  if (o.payments !== null) store.Payments = o.payments || PAYMENTS();
+  if (o.patients !== null) store.Patients = o.patients || PATIENTS();
+  Object.assign(store, tabsFor(o.bookings || BOOKINGS(), store.Staff));
+  return store;
+};
+const tabRows = (e, id) => e.store['Book' + id] || [];
+const allTabs = (e) => ['EMP-A', 'EMP-B'].reduce((a, i) => a.concat(tabRows(e, i)), []);
+const PAYMENTS = () => [PAY_HEAD,
+  PAY({ PaymentID:'P1', Date:cairoIso(0), BookingID:'B1', Amount:250, Method:'CASH', EmployeeID:'EMP-A', EmployeeShare:175, AdminShare:75 }),
+  PAY({ PaymentID:'P2', Date:cairoIso(0), BookingID:'B3', Amount:400, Method:'CASH', EmployeeID:'EMP-B', EmployeeShare:260, AdminShare:140 }),
+  PAY({ PaymentID:'P3', Date:weekStartIso(), BookingID:'B1', Amount:100, Method:'WALLET', EmployeeID:'EMP-A', EmployeeShare:70, AdminShare:30 }),
+  PAY({ PaymentID:'P4', Date:cairoIso(-((cairoDow() + 1) % 7) - 1), BookingID:'B1', Amount:900, Method:'CASH', EmployeeID:'EMP-A', EmployeeShare:630, AdminShare:270 })];
+const dashEnv = (o) => {
+  o = o || {};
+  return makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() },
+    { MEEAD_DB_ID: o.noDb ? '' : 'DB1' },
+    { store: o.store || STORE() });
+};
+const dash = (e, token) => call(e, 'dashboard', {}, token || 'tok-admin');
+t('the admin gets the whole place: today\'s five rows, counted by status', () => {
+  const r = dash(dashEnv());
+  return r.ok && r.data.scope === 'ADMIN' && r.data.todayStats.sessions === 5
+    && r.data.todayStats.booked === 2 && r.data.todayStats.completed === 1 && r.data.todayStats.cancelled === 1
+    && r.data.todayStats.noshow === 0; });
+t('a DisplayName column, when the sheet has one, is the name both screens show', () => {
+  const H7 = H.concat(['DisplayName']);
+  const users = [H7, USER({ Email:'gmail1@gmail.com', Role:'ADMIN' }).concat(['ياسين اشرف']),
+                 USER({ Email:'gmail2@gmail.com', Role:'EMPLOYEE', EmployeeID:'EMP-A' }).concat(['ياسمين'])];
+  const store = STORE({});
+  const e = makeCtx({ Users: users, Clients_Canary: CLIENTS() }, { MEEAD_DB_ID: 'DB1' }, { store: store });
+  e.store = store;
+  const adm = call(e, 'whoami', {}, 'tok-admin');
+  const emp = call(e, 'whoami', {}, 'tok-emp');
+  const d = call(e, 'dashboard', {}, 'tok-admin');
+  return adm.ok && adm.data.name === 'ياسين اشرف' && emp.ok && emp.data.name === 'ياسمين' && d.ok && d.data.me.name === 'ياسين اشرف';
+});
+t('a sheet with no DisplayName column still names the admin from Google, as before', () => {
+  const e = dashEnv();
+  const adm = call(e, 'whoami', {}, 'tok-admin-named');
+  return adm.ok && adm.data.name === 'ياسين اشرف';
+});
+t('whoami carries the name a screen should show: Staff for an employee, Google for the admin', () => {
+  const e = dashEnv();
+  const emp = call(e, 'whoami', {}, 'tok-emp');
+  const adm = call(e, 'whoami', {}, 'tok-admin-named');
+  return emp.ok && emp.data.name === 'ياسمين' && adm.ok && adm.data.name === 'ياسين اشرف';
+});
+t('an employee whose EmployeeID is not in Staff is told, not shown a day of zeros', () => {
+  const store = STORE({});
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP({ EmployeeID:'EMP-Z' })], Clients_Canary: CLIENTS() },
+    { MEEAD_DB_ID: 'DB1' }, { store: store });
+  e.store = store;
+  const d = call(e, 'dashboard', {}, 'tok-emp');
+  const b = call(e, 'bookings', { date: cairoIso(0) }, 'tok-emp');
+  return code(d) === 'NOT_LINKED' && code(b) === 'NOT_LINKED';
+});
+t('the admin keeps working with no Staff row, and shows the Google name from the token', () => {
+  const store = STORE({});
+  const e = makeCtx({ Users: [H.slice(), ADMIN()], Clients_Canary: CLIENTS() }, { MEEAD_DB_ID: 'DB1' }, { store: store });
+  e.store = store;
+  const r = call(e, 'dashboard', {}, 'tok-admin-named');
+  return r.ok && r.data.scope === 'ADMIN' && r.data.me.name === 'ياسين اشرف';
+});
+t('the employee gets only their own rows (Employee Data Isolation holds on the new action)', () => {
+  const r = dash(dashEnv(), 'tok-emp');
+  return r.ok && r.data.scope === 'EMPLOYEE' && r.data.todayStats.sessions === 3
+    && r.data.todayStats.booked === 1 && r.data.todayStats.completed === 1; });
+t('a booking with an unknown status counts in the day but as neither booked nor completed', () => {
+  const r = dash(dashEnv());
+  return r.ok && r.data.todayStats.sessions === 5 && r.data.todayStats.booked + r.data.todayStats.completed === 3; });
+t('capacity comes from the rooms in scope: both rooms for the admin, only their own for the employee', () => {
+  const a = dash(dashEnv()), m = dash(dashEnv(), 'tok-emp');
+  return a.data.todayStats.capacity === 16 && m.data.todayStats.capacity === 8; });
+t('open slots are what is left', () => dash(dashEnv()).data.todayStats.open === 13);
+t('an overbooked day reports 0 open, not a minus', () => {
+  const store = STORE({ rooms: [['RoomID','Name','OpenFrom','OpenTo'],['R1','غرفة 1','10:00','11:00']], payments: [PAY_HEAD],
+    bookings: [BOOK_HEAD, BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'10:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'x', Status:'SCHEDULED', Amount:1 }),
+      BOOK({ BookingID:'B2', Date:cairoIso(0), Time:'10:30', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'y', Status:'SCHEDULED', Amount:1 })] });
+  return dash(dashEnv({ store: store })).data.todayStats.open === 0; });
+t('money: the admin sees what the place took, the employee sees their own share', () => {
+  const a = dash(dashEnv()), m = dash(dashEnv(), 'tok-emp');
+  return a.data.money.today === 750 && a.data.money.todayPayments === 3
+    && m.data.money.today === 245 && m.data.money.todayPayments === 2; });
+t('the week starts on Saturday: the week start is in, the day before it is out', () => {
+  const a = dash(dashEnv());
+  return a.data.weekStart === weekStartIso() && a.data.money.week === 750; });
+t('next sessions: scheduled only, in time order, the employee\'s own only', () => {
+  const a = dash(dashEnv()), m = dash(dashEnv(), 'tok-emp');
+  const key = x => x.date + ' ' + x.time;
+  const sorted = a.data.next.map(key).every((k, i, all) => i === 0 || all[i - 1] <= k);
+  const names = a.data.next.map(x => x.client);
+  return sorted && a.data.next.length <= 5
+    && names.indexOf('هدى') === -1 && names.indexOf('نور') === -1
+    && names.indexOf('أميرة') !== -1
+    && m.data.next.every(x => x.client === 'يوسف' || x.client === 'أميرة'); });
+t('a next row carries what the list shows: time, client, room name, amount, paid flag', () => {
+  const n = dash(dashEnv()).data.next.filter(x => x.client === 'أميرة')[0];
+  return !!n && n.time === '10:00' && n.room === 'غرفة 1' && n.amount === 250 && n.paid === false; });
+t('the employee\'s own name, room and share come from Staff, not from the request', () => {
+  const r = dash(dashEnv(), 'tok-emp');
+  return r.data.me.name === 'ياسمين' && r.data.me.room === 'غرفة 1' && r.data.me.sharePct === 70; });
+t('a forged scope in the payload changes nothing', () => {
+  const r = call(dashEnv(), 'dashboard', { role:'ADMIN', employeeId:'EMP-B', scope:'ADMIN' }, 'tok-emp');
+  return r.ok && r.data.scope === 'EMPLOYEE' && r.data.todayStats.sessions === 3; });
+t('dashboard needs a token like every other action', () => code(call(dashEnv(), 'dashboard', {}, null)) === 'NO_TOKEN');
+t('route_ refuses the dashboard to an unknown role', () => throwsCode(() => probe.ctx.route_('dashboard', {}, { role:'OWNER' })) === 'FORBIDDEN');
+t('an employee row with no EmployeeID is refused before any data is read', () =>
+  code(call(env([ADMIN(), EMP({ EmployeeID:'' })]), 'dashboard', {}, 'tok-emp')) === 'EMPLOYEE_ID_MISSING');
+t('no store configured -> STORE_NOT_READY, never a screen of zeros', () => code(dash(dashEnv({ noDb: true }))) === 'STORE_NOT_READY');
+t('a missing tab -> STORE_NOT_READY', () => {
+  const store = STORE({ payments: null });
+  return code(dash(dashEnv({ store: store }))) === 'STORE_NOT_READY'; });
+t('a renamed column -> STORE_NOT_READY', () => {
+  const store = STORE({ payments: PAYMENTS(), bookings: [['ID','Date','Time','DurationMin','RoomID','EmployeeID','ClientName','Status','Amount','Paid','Method','Notes']] });
+  return code(dash(dashEnv({ store: store }))) === 'STORE_NOT_READY'; });
+t('a workbook that cannot be opened -> STORE_NOT_READY', () => {
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP()], Clients_Canary: CLIENTS() }, { MEEAD_DB_ID: 'OTHER' }, { store: {} });
+  return code(dash(e)) === 'STORE_NOT_READY'; });
+t('a time typed as a fraction of a day reads as HH:mm', () => {
+  const store = STORE({ payments: [PAY_HEAD], bookings: [BOOK_HEAD, BOOK({ BookingID:'B2', Date:cairoIso(0), Time:0.5, RoomID:'R1', EmployeeID:'EMP-A', ClientName:'typed', Status:'SCHEDULED', Amount:1 })] });
+  // Read it from the day list, not from the next-up list: that one only holds sessions later than the moment the
+  // test runs, so the assertion would pass in the morning and fail in the afternoon.
+  return call(dashEnv({ store: store }), 'bookings', { date: cairoIso(0) }, 'tok-admin').data.bookings[0].time === '12:00'; });
+t('a blank row in the middle of a tab is ignored', () => {
+  const store = STORE({ payments: [PAY_HEAD], bookings: [BOOK_HEAD, BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'10:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'x', Status:'SCHEDULED', Amount:1 }),
+      ['','','','','','','','','','','',''], BOOK({ BookingID:'B2', Date:cairoIso(0), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'y', Status:'SCHEDULED', Amount:1 })] });
+  return dash(dashEnv({ store: store })).data.todayStats.sessions === 2; });
+t('Code.gs itself never opens a spreadsheet for product data (Store.gs owns it)', () => {
+  const code = fs.readFileSync(CODE_PATH, 'utf8');
+  return code.indexOf('openById') === -1 && code.indexOf('storeDashboard_') !== -1; });
+
+G('15 Bookings: add, edit, and the day list, all through Store.gs');
+const bookEnv = (o) => {
+  o = o || {};
+  const store = o.store || STORE();
+  const e = dashEnv({ store: store });
+  e.store = store;
+  return e;
+};
+const lastBooking = (e, id) => { const t = tabRows(e, id || 'EMP-A'); return t[t.length - 1]; };
+const bookCol = (name) => BOOK_HEAD.indexOf(name);
+t('an employee adds a booking and it lands on their own row, whatever the payload says', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-emp');
+  const row = lastBooking(e);
+  return r.ok && /^BK-\d{8}-[0-9A-F]{4}$/.test(r.data.bookingId)
+    && row[bookCol('EmployeeID')] === 'EMP-A' && row[bookCol('ClientName')] === 'سارة'
+    && row[bookCol('Status')] === 'SCHEDULED' && row[bookCol('Date')] === cairoIso(2);
+});
+t('an admin books for another employee by naming them', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'هدى', amount: 300, employeeId: 'EMP-B' }, 'tok-admin');
+  return r.ok && lastBooking(e, 'EMP-B')[bookCol('ClientName')] === 'هدى'
+    && tabRows(e, 'EMP-A').filter(x => x[bookCol('ClientName')] === 'هدى').length === 0;
+});
+t('an admin booking with no employee is refused rather than guessed', () =>
+  code(call(bookEnv(), 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'x', amount: 1 }, 'tok-admin')) === 'BAD_BOOKING');
+t('two live bookings cannot share a room at the same minute', () =>
+  code(call(bookEnv(), 'addBooking', { date: cairoIso(0), time: '23:30', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'BOOKING_CLASH');
+t('one person cannot be in two rooms at the same minute', () =>
+  code(call(bookEnv(), 'addBooking', { date: cairoIso(0), time: '23:30', roomId: 'R2', clientName: 'x', amount: 1 }, 'tok-emp')) === 'BOOKING_CLASH');
+t('a cancelled booking at that minute does not block a new one', () => {
+  const store = STORE({ payments: [PAY_HEAD], bookings: [BOOK_HEAD, BOOK({ BookingID:'B9', Date:cairoIso(0), Time:'09:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'ملغي', Status:'CANCELLED', Amount:100 })] });
+  return code(call(bookEnv({ store: store }), 'addBooking', { date: cairoIso(0), time: '09:00', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'OK';
+});
+for (const bad of [{ clientName: '' }, { time: 'noon' }, { roomId: 'R9' }, { amount: -5 }, { date: '' }]) {
+  t(`a booking with ${JSON.stringify(bad)} is BAD_BOOKING`, () => {
+    const p = Object.assign({ date: cairoIso(3), time: '10:00', roomId: 'R1', clientName: 'x', amount: 100, employeeId: 'EMP-B' }, bad);
+    return code(call(bookEnv(), 'addBooking', p, 'tok-admin')) === 'BAD_BOOKING';
+  });
+}
+t('a session tab that Staff names but the workbook does not have is STORE_NOT_READY, never a quiet zero', () => {
+  const store = STORE();
+  delete store['BookEMP-B'];
+  return code(dash(dashEnv({ store: store }))) === 'STORE_NOT_READY';
+});
+t('two employees may not share one session tab', () => {
+  const staff = [['EmployeeID','Name','RoomID','EmployeeSharePct','Status','BookingsTab'],
+    ['EMP-A','ياسمين','R1',70,'ACTIVE','BookOne'],['EMP-B','منة','R2',65,'ACTIVE','BookOne']];
+  const store = STORE({ staff: staff });
+  return code(dash(dashEnv({ store: store }))) === 'STORE_NOT_READY';
+});
+t('an employee row with no tab named is STORE_NOT_READY', () => {
+  const staff = [['EmployeeID','Name','RoomID','EmployeeSharePct','Status','BookingsTab'],['EMP-A','ياسمين','R1',70,'ACTIVE','']];
+  return code(dash(dashEnv({ store: STORE({ staff: staff }) }))) === 'STORE_NOT_READY';
+});
+t('a row belongs to the employee whose tab it sits in, whatever its EmployeeID column says', () => {
+  const rows = [BOOK_HEAD, BOOK({ BookingID:'BX', Date:cairoIso(0), Time:'09:00', RoomID:'R1', EmployeeID:'EMP-B', ClientName:'مكتوب غلط', Status:'SCHEDULED', Amount:1 })];
+  const store = STORE({ bookings: [BOOK_HEAD] });
+  store['BookEMP-A'].push(rows[1]);   // the row physically sits in ياسمين's tab
+  const d = call(dashEnv({ store: store }), 'bookings', { date: cairoIso(0) }, 'tok-admin').data;
+  const bx = d.bookings.filter(b => b.bookingId === 'BX')[0];
+  // It is ياسمين's session because it sits in her tab, and the other tab still holds nothing but its header.
+  return bx && bx.employeeId === 'EMP-A' && store['BookEMP-B'].length === 1;
+});
+t('an added session is written into the employee\'s own tab, not a shared one', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const inB = tabRows(e, 'EMP-B').filter(x => String(x[bookCol('BookingID')]).trim() === r.data.bookingId).length;
+  const inA = tabRows(e, 'EMP-A').filter(x => String(x[bookCol('BookingID')]).trim() === r.data.bookingId).length;
+  return r.ok && inB === 1 && inA === 0;
+});
+t('the day list is the scope: the employee sees only their own rows, in time order', () => {
+  const r = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-emp');
+  return r.ok && r.data.bookings.every(b => b.employeeId === 'EMP-A') && r.data.bookings.map(b => b.time).join() === '11:00,12:00,23:30'
+    && r.data.bookings[0].room === 'غرفة 1' && r.data.bookings[0].status === 'COMPLETED';
+});
+t('the admin sees the whole day', () => call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data.bookings.length === 5);
+t('the day comes with the rooms and the people the form may use, and an employee only ever gets themselves', () => {
+  const a = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data;
+  const m = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-emp').data;
+  return a.rooms.length === 2 && a.staff.length === 2 && m.staff.length === 1 && m.staff[0].employeeId === 'EMP-A';
+});
+t('an edit sets the status and the money flags on the row', () => {
+  const e = bookEnv();
+  const r = call(e, 'updateBooking', { bookingId: 'B2', status: 'COMPLETED', paid: true, method: 'CASH' }, 'tok-emp');
+  const row = tabRows(e, 'EMP-A').filter(x => x[bookCol('BookingID')] === 'B2')[0];
+  return r.ok && row[bookCol('Status')] === 'COMPLETED' && row[bookCol('Paid')] === 'TRUE' && row[bookCol('Method')] === 'CASH';
+});
+t('a session imported with no time can be edited without inventing one', () => {
+  const store = STORE({ payments: [PAY_HEAD], bookings: [BOOK_HEAD, BOOK({ BookingID:'B7', Date:cairoIso(1), Time:'', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'من الشيت', Status:'COMPLETED', Amount:500, Paid:'FALSE' })] });
+  const e = bookEnv({ store: store });
+  const r = call(e, 'updateBooking', { bookingId: 'B7', paid: true }, 'tok-emp');
+  const row = tabRows(e, 'EMP-A')[1];
+  return r.ok && row[bookCol('Paid')] === 'TRUE' && row[bookCol('Time')] === '' && row[bookCol('ClientName')] === 'من الشيت';
+});
+t('a new booking still needs a time, whatever the imported rows look like', () =>
+  code(call(bookEnv(), 'addBooking', { date: cairoIso(2), time: '', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'BAD_BOOKING');
+t('two sessions with no time do not clash with each other', () => {
+  const store = STORE({ payments: [PAY_HEAD], bookings: [BOOK_HEAD,
+      BOOK({ BookingID:'B8', Date:cairoIso(1), Time:'', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أ', Status:'COMPLETED', Amount:500 }),
+      BOOK({ BookingID:'B9', Date:cairoIso(1), Time:'', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'ب', Status:'COMPLETED', Amount:500 })] });
+  const e = bookEnv({ store: store });
+  return code(call(e, 'updateBooking', { bookingId: 'B8', paid: true }, 'tok-emp')) === 'OK'
+    && code(call(e, 'updateBooking', { bookingId: 'B9', paid: true }, 'tok-emp')) === 'OK';
+});
+t('the day puts sessions with a time first and the untimed ones after', () => {
+  const store = STORE({ payments: [PAY_HEAD], bookings: [BOOK_HEAD,
+      BOOK({ BookingID:'B1', Date:cairoIso(1), Time:'', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'بدون وقت', Status:'COMPLETED', Amount:100 }),
+      BOOK({ BookingID:'B2', Date:cairoIso(1), Time:'10:00', RoomID:'R2', EmployeeID:'EMP-A', ClientName:'بعشرة', Status:'SCHEDULED', Amount:100 })] });
+  const r = call(bookEnv({ store: store }), 'bookings', { date: cairoIso(1) }, 'tok-emp');
+  return r.ok && r.data.bookings.map(b => b.client).join() === 'بعشرة,بدون وقت';
+});
+t('an employee cannot edit another employee\'s booking: it looks exactly like a missing one', () =>
+  code(call(bookEnv(), 'updateBooking', { bookingId: 'B3', status: 'CANCELLED' }, 'tok-emp')) === 'NOT_FOUND');
+t('an unknown booking id is NOT_FOUND', () =>
+  code(call(bookEnv(), 'updateBooking', { bookingId: 'BK-NOPE', status: 'CANCELLED' }, 'tok-admin')) === 'NOT_FOUND');
+t('an edit that would double-book the room is refused', () =>
+  code(call(bookEnv(), 'updateBooking', { bookingId: 'B1', time: '23:30' }, 'tok-emp')) === 'BOOKING_CLASH');
+t('a status outside the four approved values is refused', () =>
+  code(call(bookEnv(), 'updateBooking', { bookingId: 'B2', status: 'PENDING' }, 'tok-emp')) === 'BAD_BOOKING');
+t('bookings and writes need a token like everything else', () => {
+  const e = bookEnv();
+  return code(call(e, 'bookings', {}, null)) === 'NO_TOKEN'
+    && code(call(e, 'addBooking', { date: cairoIso(4), time: '10:00', roomId: 'R1', clientName: 'x', amount: 1 }, null)) === 'NO_TOKEN';
+});
+t('route_ refuses the write actions to an unknown role', () =>
+  ['bookings', 'addBooking', 'updateBooking'].every(a => throwsCode(() => probe.ctx.route_(a, {}, { role: 'OWNER' })) === 'FORBIDDEN'));
+t('a booking write with no store is STORE_NOT_READY, not a silent success', () =>
+  code(call(dashEnv({ noDb: true }), 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'STORE_NOT_READY');
+
+G('16 Payments: one row per payment, and the flag and the money move together');
+const payEnv = (o) => {
+  o = o || {};
+  const store = o.store || STORE();
+  const e = dashEnv({ store: store });
+  e.store = store;
+  return e;
+};
+const payCol = (name) => PAY_HEAD.indexOf(name);
+const payRows = (e) => e.store.Payments.slice(1).filter(r => String(r[payCol('PaymentID')]).trim() !== '');
+const bookRow = (e, id) => allTabs(e).filter(r => String(r[bookCol('BookingID')]).trim() === id)[0];
+t('paying a session writes one payment row, split by the employee percentage', () => {
+  const e = payEnv();
+  const r = call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const row = payRows(e).filter(x => x[payCol('BookingID')] === 'B2')[0];
+  return r.ok && !!row && row[payCol('Amount')] === 250 && row[payCol('EmployeeShare')] === 175
+    && row[payCol('AdminShare')] === 75 && row[payCol('Method')] === 'CASH'
+    && bookRow(e, 'B2')[bookCol('Paid')] === 'TRUE';
+});
+t('a room that names its own percentage pays the employee that share instead', () => {
+  const rooms = [['RoomID','Name','OpenFrom','OpenTo','EmployeeSharePct'],['R1','غرفة 1','10:00','18:00',100],['R2','غرفة 2','12:00','20:00','']];
+  const e = payEnv({ store: STORE({ rooms: rooms }) });
+  const r = call(e, 'payBooking', { bookingId: 'B2', method: 'TRANSFER' }, 'tok-admin');
+  const row = payRows(e).filter(x => x[payCol('BookingID')] === 'B2')[0];
+  return r.ok && row[payCol('EmployeeShare')] === 250 && row[payCol('AdminShare')] === 0;
+});
+t('paying the same session twice replaces the payment instead of adding a second one', () => {
+  const e = payEnv();
+  call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const first = payRows(e).length;
+  const r = call(e, 'payBooking', { bookingId: 'B2', method: 'WALLET' }, 'tok-admin');
+  const mine = payRows(e).filter(x => x[payCol('BookingID')] === 'B2');
+  return r.ok && payRows(e).length === first && mine.length === 1 && mine[0][payCol('Method')] === 'WALLET';
+});
+t('undoing a payment removes the money and clears the flag, and leaves the session alone', () => {
+  const e = payEnv();
+  call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const r = call(e, 'unpayBooking', { bookingId: 'B2' }, 'tok-admin');
+  const row = bookRow(e, 'B2');
+  return r.ok && r.data.removed === 1 && payRows(e).filter(x => x[payCol('BookingID')] === 'B2').length === 0
+    && row[bookCol('Paid')] === 'FALSE' && row[bookCol('ClientName')] === 'يوسف' && row[bookCol('Amount')] === 250;
+});
+t('marking a session paid from the edit form records its payment too', () => {
+  const e = payEnv();
+  const r = call(e, 'updateBooking', { bookingId: 'B3', paid: true, method: 'CASH' }, 'tok-admin');
+  const row = payRows(e).filter(x => x[payCol('BookingID')] === 'B3')[0];
+  return r.ok && !!row && row[payCol('Amount')] === 400 && row[payCol('EmployeeShare')] === 260;
+});
+t('unmarking it from the form takes the payment back out', () => {
+  const e = payEnv();
+  call(e, 'updateBooking', { bookingId: 'B3', paid: true, method: 'CASH' }, 'tok-admin');
+  const r = call(e, 'updateBooking', { bookingId: 'B3', paid: false }, 'tok-admin');
+  return r.ok && payRows(e).filter(x => x[payCol('BookingID')] === 'B3').length === 0
+    && bookRow(e, 'B3')[bookCol('Paid')] === 'FALSE';
+});
+t('the dashboard money follows the payments that were recorded', () => {
+  const e = payEnv();
+  const before = dash(e).data.money;
+  call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const after = dash(e).data.money;
+  return after.today === before.today + 250 && after.todayPayments === before.todayPayments + 1;
+});
+t('the picker carries each employee\'s own percentage, straight from the sheet', () => {
+  const d = call(payEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data;
+  return d.staff.length === 2 && d.staff[0].sharePct === 70 && d.staff[1].sharePct === 65;
+});
+t('a percentage he changes in the sheet is the one the split uses, with nothing cached', () => {
+  const staff = [['EmployeeID','Name','RoomID','EmployeeSharePct','Status','BookingsTab'],['EMP-A','ياسمين','R1',50,'ACTIVE','BookEMP-A']];
+  const e = payEnv({ store: STORE({ staff: staff, payments: [PAY_HEAD] }) });
+  call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const row = payRows(e)[0];
+  return row[payCol('EmployeeShare')] === 125 && row[payCol('AdminShare')] === 125;
+});
+t('an employee sees only their own share of the money', () => {
+  const store = STORE({ payments: [PAY_HEAD,
+      PAY({ PaymentID:'P1', Date:cairoIso(0), BookingID:'B1', Amount:250, Method:'CASH', EmployeeID:'EMP-A', EmployeeShare:175, AdminShare:75 }),
+      PAY({ PaymentID:'P2', Date:cairoIso(0), BookingID:'B3', Amount:400, Method:'CASH', EmployeeID:'EMP-B', EmployeeShare:260, AdminShare:140 })] });
+  const e = payEnv({ store: store });
+  const admin = dash(e, 'tok-admin').data.money;
+  const m = dash(e, 'tok-emp').data.money;
+  return admin.today === 650 && m.today === 175 && m.todayPayments === 1;
+});
+t('a session belonging to someone else is NOT_FOUND, never paid by mistake', () =>
+  code(call(payEnv(), 'payBooking', { bookingId: 'B3', method: 'CASH' }, 'tok-emp')) === 'NOT_FOUND');
+t('a payment with nothing to record is refused', () => {
+  const store = STORE({ payments: PAYMENTS(), bookings: [BOOK_HEAD, BOOK({ BookingID:'B0', Date:cairoIso(0), Time:'09:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'صفر', Status:'COMPLETED', Amount:0, Paid:'FALSE' })] });
+  return code(call(payEnv({ store: store }), 'payBooking', { bookingId: 'B0', method: 'CASH' }, 'tok-admin')) === 'BAD_PAYMENT';
+});
+t('the day list carries the payment behind each paid session', () => {
+  const d = call(payEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data;
+  const b1 = d.bookings.filter(b => b.bookingId === 'B1')[0];
+  const b2 = d.bookings.filter(b => b.bookingId === 'B2')[0];
+  // B1 carries three payments in the fixture; the day shows what was taken in total and when it was last paid.
+  return b1.paidAmount === 1250 && b1.paidDate === cairoIso(0) && b1.paymentId !== '' && b2.paymentId === '' && b2.paidAmount === 0;
+});
+t('the backfill pays every flagged session that has no payment, and nothing else', () => {
+  const store = STORE({ payments: [PAY_HEAD], bookings: [BOOK_HEAD,
+      BOOK({ BookingID:'B1', Date:cairoIso(-2), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أ', Status:'COMPLETED', Amount:500, Paid:'TRUE' }),
+      BOOK({ BookingID:'B2', Date:cairoIso(-2), Time:'12:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'ب', Status:'COMPLETED', Amount:390, Paid:'TRUE' }),
+      BOOK({ BookingID:'B3', Date:cairoIso(-2), Time:'13:00', RoomID:'R2', EmployeeID:'EMP-B', ClientName:'ج', Status:'SCHEDULED', Amount:400, Paid:'FALSE' }),
+      BOOK({ BookingID:'B4', Date:cairoIso(-2), Time:'14:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'د', Status:'COMPLETED', Amount:0, Paid:'TRUE' })] });
+  const e = payEnv({ store: store });
+  const r = call(e, 'backfillPayments', {}, 'tok-admin');
+  const rows = payRows(e);
+  return r.ok && r.data.created === 2 && r.data.skipped === 0 && r.data.noAmount === 1
+    && rows.length === 2 && r.data.total === 890 && r.data.employeeTotal === 623
+    && rows[0][payCol('Date')] === cairoIso(-2);
+});
+t('running the backfill twice creates nothing the second time', () => {
+  const store = STORE({ payments: [PAY_HEAD], bookings: [BOOK_HEAD, BOOK({ BookingID:'B1', Date:cairoIso(-2), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أ', Status:'COMPLETED', Amount:500, Paid:'TRUE' })] });
+  const e = payEnv({ store: store });
+  call(e, 'backfillPayments', {}, 'tok-admin');
+  const again = call(e, 'backfillPayments', {}, 'tok-admin');
+  return again.ok && again.data.created === 0 && again.data.skipped === 1 && payRows(e).length === 1;
+});
+t('the backfill is admin-only', () =>
+  code(call(payEnv(), 'backfillPayments', {}, 'tok-emp')) === 'FORBIDDEN');
+
+// ---- Patients: each employee's own list ----
+t('an employee searches only their own patients, and sees nobody else\'s', () => {
+  const e = bookEnv();
+  const mine = call(e, 'patientSearch', { q: 'منة' }, 'tok-emp');
+  const theirs = call(e, 'patientSearch', { q: 'سلمى' }, 'tok-emp');
+  return mine.ok && mine.data.results.length === 1 && mine.data.results[0].patientCode === 'PT-0001'
+    && mine.data.results[0].employeeId === undefined && theirs.ok && theirs.data.results.length === 0;
+});
+t('a code matches exactly and wins outright', () => {
+  const e = bookEnv();
+  const r = call(e, 'patientSearch', { q: 'pt-0003' }, 'tok-emp');
+  return r.ok && r.data.results.length === 1 && r.data.results[0].name === 'أميرة';
+});
+t('the admin sees every patient and whose each one is', () => {
+  const e = bookEnv();
+  const r = call(e, 'patientSearch', { q: 'سلمى' }, 'tok-admin');
+  return r.ok && r.data.results.length === 1 && r.data.results[0].employeeId === 'EMP-B';
+});
+t('a booking by code stores that patient\'s code and name', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0003', amount: 250 }, 'tok-emp');
+  const row = lastBooking(e);
+  return r.ok && row[bookCol('PatientCode')] === 'PT-0003' && row[bookCol('ClientName')] === 'أميرة';
+});
+t('another employee\'s code is simply not found, never used', () => {
+  const e = bookEnv();
+  const before = tabRows(e, 'EMP-A').length;
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0005', amount: 250 }, 'tok-emp');
+  return code(r) === 'PATIENT_NOT_FOUND' && tabRows(e, 'EMP-A').length === before;
+});
+t('a new name becomes a patient owned by that employee, and the session carries its code', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250 }, 'tok-emp');
+  const row = lastBooking(e);
+  const added = e.store.Patients[e.store.Patients.length - 1];
+  return r.ok && added[1] === 'سارة' && added[3] === 'EMP-A' && row[bookCol('PatientCode')] === added[0];
+});
+t('a name that is already in that employee\'s list links to it instead of duplicating it', () => {
+  const e = bookEnv();
+  const before = e.store.Patients.length;
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'أميرة', amount: 250 }, 'tok-emp');
+  return r.ok && e.store.Patients.length === before && lastBooking(e)[bookCol('PatientCode')] === 'PT-0003';
+});
+t('the patient backfill turns the names already in a tab into patients and links every row', () => {
+  const store = STORE({ patients: [PAT_HEAD] });
+  const e = bookEnv({ store: store });
+  const r = call(e, 'backfillPatients', {}, 'tok-admin');
+  const rows = e.store['BookEMP-A'];
+  const linked = rows.slice(1).filter(x => String(x[bookCol('PatientCode')]).trim()).length;
+  const names = e.store.Patients.slice(1).map(x => x[1]).sort();
+  return r.ok && r.data.created === 6 && linked === 4 && names.length === 6;
+});
+t('the patient backfill is safe to run twice', () => {
+  const store = STORE({ patients: [PAT_HEAD] });
+  const e = bookEnv({ store: store });
+  call(e, 'backfillPatients', {}, 'tok-admin');
+  const n = e.store.Patients.length;
+  const again = call(e, 'backfillPatients', {}, 'tok-admin');
+  return again.ok && again.data.created === 0 && e.store.Patients.length === n;
+});
+t('the patient backfill is admin-only', () =>
+  code(call(bookEnv(), 'backfillPatients', {}, 'tok-emp')) === 'FORBIDDEN');
+
+// ---- A price has to be said: an empty field must never land in the sheet as a real-looking zero ----
+G('17 A price has to be said: an empty field is refused, a typed zero is a price');
+t('a new booking with an empty price is refused, and nothing is written', () => {
+  const e = bookEnv();
+  const before = tabRows(e, 'EMP-A').length;
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: '' }, 'tok-emp');
+  return code(r) === 'PRICE_REQUIRED' && tabRows(e, 'EMP-A').length === before;
+});
+t('a new booking with no price field at all is refused too', () => {
+  const e = bookEnv();
+  const before = tabRows(e, 'EMP-A').length;
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة' }, 'tok-emp');
+  return code(r) === 'PRICE_REQUIRED' && tabRows(e, 'EMP-A').length === before;
+});
+t('a zero the employee typed is a real price and is saved as one', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 0 }, 'tok-emp');
+  const row = lastBooking(e);
+  return r.ok && Number(row[bookCol('Amount')]) === 0;
+});
+t('clearing the price on an edit is refused, and the stored price stays', () => {
+  const e = bookEnv();
+  const r = call(e, 'updateBooking', { bookingId: 'B1', amount: '' }, 'tok-emp');
+  const row = tabRows(e, 'EMP-A').filter(x => String(x[bookCol('BookingID')]).trim() === 'B1')[0];
+  return code(r) === 'PRICE_REQUIRED' && Number(row[bookCol('Amount')]) === 250;
+});
+t('an edit that leaves the price alone keeps the price it had', () => {
+  const e = bookEnv();
+  const r = call(e, 'updateBooking', { bookingId: 'B1', status: 'COMPLETED' }, 'tok-emp');
+  const row = tabRows(e, 'EMP-A').filter(x => String(x[bookCol('BookingID')]).trim() === 'B1')[0];
+  return r.ok && Number(row[bookCol('Amount')]) === 250;
+});
+
+// ---- Patient codes are plain numbers, and the migration moves every row with them ----
+G('18 Patient codes are plain numbers, and the migration moves every row with them');
+t('a new patient gets a plain number, no letters, no dashes, no leading zeros', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250 }, 'tok-emp');
+  const added = e.store.Patients[e.store.Patients.length - 1];
+  return r.ok && added[0] === 7 && typeof added[0] === 'number';
+});
+t('the session row carries the same number the patients row does', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250 }, 'tok-emp');
+  const added = e.store.Patients[e.store.Patients.length - 1];
+  return r.ok && lastBooking(e)[bookCol('PatientCode')] === added[0];
+});
+t('a number is searched as a code and finds that patient', () => {
+  const e = bookEnv();
+  const r = call(e, 'patientSearch', { q: '3' }, 'tok-emp');
+  return r.ok && r.data.results.length === 1 && r.data.results[0].name === 'أميرة'
+    && r.data.results[0].patientCode === 'PT-0003';
+});
+t('after the migration the search shows the plain number', () => {
+  const e = migEnv();
+  call(e, 'migratePatientCodes', {}, 'tok-admin');
+  const r = call(e, 'patientSearch', { q: '3' }, 'tok-emp');
+  return r.ok && r.data.results.length === 1 && r.data.results[0].patientCode === '3';
+});
+t('a number no patient has comes back empty, never as a name match', () => {
+  const e = bookEnv();
+  const r = call(e, 'patientSearch', { q: '999' }, 'tok-emp');
+  return r.ok && r.data.results.length === 0;
+});
+t('the old PT- form still finds its patient while a sheet is half-migrated', () => {
+  const e = bookEnv();
+  const r = call(e, 'patientSearch', { q: 'PT-0003' }, 'tok-emp');
+  return r.ok && r.data.results.length === 1 && r.data.results[0].name === 'أميرة';
+});
+function migEnv() {
+  const store = STORE({ bookings: [BOOK_HEAD,
+    BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'10:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'منة الله', Status:'SCHEDULED', Amount:1, PatientCode:'PT-0001' }),
+    BOOK({ BookingID:'B2', Date:cairoIso(0), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أميرة', Status:'SCHEDULED', Amount:1, PatientCode:'PT-0003' }),
+    BOOK({ BookingID:'B3', Date:cairoIso(0), Time:'13:00', RoomID:'R2', EmployeeID:'EMP-B', ClientName:'سلمى', Status:'SCHEDULED', Amount:1, PatientCode:'PT-0005' }),
+    BOOK({ BookingID:'B4', Date:cairoIso(1), Time:'09:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'بلا كود', Status:'SCHEDULED', Amount:1, PatientCode:'' })] });
+  return bookEnv({ store: store });
+}
+t('the migration numbers every patient and moves every session row with them', () => {
+  const e = migEnv();
+  const r = call(e, 'migratePatientCodes', {}, 'tok-admin');
+  const codes = e.store.Patients.slice(1).map(x => x[0]);
+  const a = e.store['BookEMP-A'].slice(1).map(x => x[bookCol('PatientCode')]);
+  const b = e.store['BookEMP-B'].slice(1).map(x => x[bookCol('PatientCode')]);
+  return r.ok && r.data.patients === 6 && r.data.renamed === 6 && r.data.relinked === 3
+    && JSON.stringify(codes) === JSON.stringify([1, 2, 3, 4, 5, 6])
+    && a[0] === 1 && a[1] === 3 && b[0] === 5
+    && String(a[2]).trim() === '';
+});
+t('after the migration a session saved by its number links to that patient', () => {
+  const e = migEnv();
+  call(e, 'migratePatientCodes', {}, 'tok-admin');
+  const r = call(e, 'addBooking', { date: cairoIso(3), time: '10:00', roomId: 'R1', patientCode: '3', amount: 250 }, 'tok-emp');
+  return r.ok && lastBooking(e)[bookCol('PatientCode')] === 3
+    && String(lastBooking(e)[bookCol('ClientName')]) === 'أميرة';
+});
+t('the migration is safe to run twice: the second run changes nothing', () => {
+  const e = migEnv();
+  const first = call(e, 'migratePatientCodes', {}, 'tok-admin');
+  const codesAfterFirst = JSON.stringify(e.store.Patients.slice(1).map(x => x[0]));
+  const rowsAfterFirst = JSON.stringify(e.store['BookEMP-A'].slice(1).map(x => x[bookCol('PatientCode')]));
+  const second = call(e, 'migratePatientCodes', {}, 'tok-admin');
+  return first.ok && second.ok && second.data.renamed === 0 && second.data.relinked === 0
+    && JSON.stringify(e.store.Patients.slice(1).map(x => x[0])) === codesAfterFirst
+    && JSON.stringify(e.store['BookEMP-A'].slice(1).map(x => x[bookCol('PatientCode')])) === rowsAfterFirst;
+});
+t('the migration is admin-only', () =>
+  code(call(bookEnv(), 'migratePatientCodes', {}, 'tok-emp')) === 'FORBIDDEN');
+
+// ---- Shares: a percentage change moves the money rows with it ----
+G('19 Shares: the percentage and the payment rows move together');
+function shareEnv() {
+  const store = STORE();
+  return bookEnv({ store: store });
+}
+t('an admin sets a percentage and every payment row of that employee is re-split at it', () => {
+  const e = shareEnv();
+  const r = call(e, 'setShares', { shares: [{ employeeId: 'EMP-A', pct: 60 }] }, 'tok-admin');
+  const staffRow = e.store.Staff.slice(1).filter(x => String(x[0]).trim() === 'EMP-A')[0];
+  const pays = e.store.Payments.slice(1).filter(x => String(x[5]).trim() === 'EMP-A');
+  return r.ok && Number(staffRow[3]) === 60
+    && pays.every(x => Number(x[6]) === Math.round(Number(x[3]) * 60) / 100)
+    && pays.every(x => Math.round((Number(x[6]) + Number(x[7])) * 100) / 100 === Math.round(Number(x[3]) * 100) / 100);
+});
+t('the answer carries, per employee, the percentage, the row count and both sides of the split', () => {
+  const e = shareEnv();
+  const r = call(e, 'setShares', { shares: [{ employeeId: 'EMP-A', pct: 70 }] }, 'tok-admin');
+  const p = r.data.employees[0];
+  const pays = e.store.Payments.slice(1).filter(x => String(x[5]).trim() === 'EMP-A');
+  const sum = pays.reduce((a, x) => a + Number(x[6]), 0);
+  return r.ok && p.employeeId === 'EMP-A' && p.pct === 70 && p.payments === pays.length
+    && Math.abs(p.employeeShare - sum) < 0.01 && p.balanced === true;
+});
+t('a share change leaves the other employees alone', () => {
+  const e = shareEnv();
+  const before = JSON.stringify(e.store.Payments.slice(1).filter(x => String(x[5]).trim() === 'EMP-B'));
+  call(e, 'setShares', { shares: [{ employeeId: 'EMP-A', pct: 60 }] }, 'tok-admin');
+  const after = JSON.stringify(e.store.Payments.slice(1).filter(x => String(x[5]).trim() === 'EMP-B'));
+  return before === after;
+});
+t('running the same percentages again changes nothing', () => {
+  const e = shareEnv();
+  const first = call(e, 'setShares', { shares: [{ employeeId: 'EMP-A', pct: 60 }, { employeeId: 'EMP-B', pct: 70 }] }, 'tok-admin');
+  const second = call(e, 'setShares', { shares: [{ employeeId: 'EMP-A', pct: 60 }, { employeeId: 'EMP-B', pct: 70 }] }, 'tok-admin');
+  return first.ok && second.ok && first.data.changed > 0 && second.data.changed === 0;
+});
+t('a percentage that is not a number between 0 and 100 is refused, and nothing is written', () => {
+  const e = shareEnv();
+  const before = JSON.stringify(e.store.Staff);
+  const r = call(e, 'setShares', { shares: [{ employeeId: 'EMP-A', pct: 140 }] }, 'tok-admin');
+  return code(r) === 'BAD_SHARE' && JSON.stringify(e.store.Staff) === before;
+});
+t('an employee id that is not in Staff is refused', () => {
+  const e = shareEnv();
+  return code(call(e, 'setShares', { shares: [{ employeeId: 'EMP-Z', pct: 60 }] }, 'tok-admin')) === 'NOT_FOUND';
+});
+t('setting shares is admin-only', () =>
+  code(call(shareEnv(), 'setShares', { shares: [{ employeeId: 'EMP-A', pct: 60 }] }, 'tok-emp')) === 'FORBIDDEN');
+
+// ---- Expenses and the report: the centre's money, for any period ----
+G('20 Expenses and the report: recorded once, and the period always adds up');
+function expEnv() { return bookEnv({ store: STORE() }); }
+t('an admin records an expense and it lands on the tab with its own month', () => {
+  const e = expEnv();
+  const r = call(e, 'addExpense', { date: cairoIso(0), item: 'كهربا', category: 'مرافق', amount: 250, notes: 'فاتورة' }, 'tok-admin');
+  const rows = e.store['المصروفات'];
+  const row = rows[rows.length - 1];
+  return r.ok && row[3] === 'كهربا' && row[4] === 'مرافق' && Number(row[5]) === 250
+    && row[2] === cairoIso(0).slice(0, 7) && String(row[0]).indexOf('EXP-') === 0;
+});
+t('an empty amount is refused with its own code, and nothing is written', () => {
+  const e = expEnv();
+  const before = e.store['المصروفات'].length;
+  const r = call(e, 'addExpense', { date: cairoIso(0), category: 'مرافق', amount: '' }, 'tok-admin');
+  return code(r) === 'AMOUNT_REQUIRED' && e.store['المصروفات'].length === before;
+});
+t('a zero or negative amount is not an expense', () => {
+  const e = expEnv();
+  return code(call(e, 'addExpense', { date: cairoIso(0), category: 'مرافق', amount: 0 }, 'tok-admin')) === 'BAD_EXPENSE'
+    && code(call(e, 'addExpense', { date: cairoIso(0), category: 'مرافق', amount: -5 }, 'tok-admin')) === 'BAD_EXPENSE';
+});
+t('a category outside the nine is refused', () => {
+  const e = expEnv();
+  return code(call(e, 'addExpense', { date: cairoIso(0), category: 'سفر', amount: 100 }, 'tok-admin')) === 'BAD_EXPENSE';
+});
+t('the expenses list for a period carries the total and the split by category', () => {
+  const e = expEnv();
+  const r = call(e, 'expenses', { from: cairoIso(0), to: cairoIso(0) }, 'tok-admin');
+  return r.ok && r.data.count === 2 && r.data.total === 1300
+    && r.data.byCategory['إيجار'] === 1000 && r.data.byCategory['مرافق'] === 300
+    && r.data.categories.length === 9;
+});
+t('an expense outside the period is left out', () => {
+  const e = expEnv();
+  const r = call(e, 'expenses', { from: cairoIso(2), to: cairoIso(3) }, 'tok-admin');
+  return r.ok && r.data.count === 0 && r.data.total === 0;
+});
+t('the report adds up the payment rows: revenue equals the employee and centre shares together', () => {
+  const e = expEnv();
+  const r = call(e, 'report', { from: cairoIso(-40), to: cairoIso(40) }, 'tok-admin');
+  return r.ok && Math.abs(r.data.employeeTotal + r.data.centreTotal - r.data.revenue) < 0.01
+    && r.data.revenue > 0 && r.data.paymentCount > 0;
+});
+t('the report subtracts the same expenses the expenses screen shows', () => {
+  const e = expEnv();
+  const rep = call(e, 'report', { from: cairoIso(-40), to: cairoIso(40) }, 'tok-admin');
+  const exp = call(e, 'expenses', { from: cairoIso(-40), to: cairoIso(40) }, 'tok-admin');
+  return rep.ok && exp.ok && rep.data.expenses === exp.data.total
+    && Math.abs(rep.data.net - (rep.data.centreTotal - rep.data.expenses)) < 0.01;
+});
+t('each employee in the report has a row with their own share', () => {
+  const e = expEnv();
+  const r = call(e, 'report', { from: cairoIso(-40), to: cairoIso(40) }, 'tok-admin');
+  const a = r.data.employees.filter(x => x.employeeId === 'EMP-A')[0];
+  return !!a && a.payments > 0 && a.employeeShare > 0 && a.name === 'ياسمين';
+});
+t('a period that runs backwards is refused', () => {
+  const e = expEnv();
+  return code(call(e, 'report', { from: cairoIso(5), to: cairoIso(0) }, 'tok-admin')) === 'BAD_RANGE';
+});
+t('expenses and the report are admin-only', () => {
+  const e = expEnv();
+  return code(call(e, 'expenses', {}, 'tok-emp')) === 'FORBIDDEN'
+    && code(call(e, 'report', {}, 'tok-emp')) === 'FORBIDDEN'
+    && code(call(e, 'addExpense', { date: cairoIso(0), category: 'مرافق', amount: 10 }, 'tok-emp')) === 'FORBIDDEN';
+});
+
+// ---- Packages: sessions bought up front, paid once ----
+G('21 Packages: 2, 4 or 8 sessions, priced at the sale, three months or open');
+function pkgEnv() { return bookEnv({ store: STORE() }); }
+t('a package of four records its size, its price and an expiry three months out', () => {
+  const e = pkgEnv();
+  const r = call(e, 'sellPackage', { patientCode: 'PT-0003', size: 4, price: 1200 }, 'tok-emp');
+  const row = e.store.Packages[e.store.Packages.length - 1];
+  const bought = row[5], expires = row[6];
+  const want = (() => { const p = String(bought).split('-'); const d = new Date(Number(p[0]), Number(p[1]) - 1 + 3, Number(p[2]), 12);
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); })();
+  return r.ok && Number(row[3]) === 4 && Number(row[4]) === 1200 && Number(row[7]) === 4
+    && expires === want && r.data.patientName === 'أميرة';
+});
+t('an open package has no expiry at all', () => {
+  const e = pkgEnv();
+  const r = call(e, 'sellPackage', { patientCode: 'PT-0003', size: 8, price: 2000, open: true }, 'tok-emp');
+  const row = e.store.Packages[e.store.Packages.length - 1];
+  return r.ok && String(row[6]).trim() === '' && Number(row[7]) === 8;
+});
+t('a size other than 2, 4 or 8 is refused', () => {
+  const e = pkgEnv();
+  return code(call(e, 'sellPackage', { patientCode: 'PT-0003', size: 3, price: 900 }, 'tok-emp')) === 'BAD_PACKAGE'
+    && code(call(e, 'sellPackage', { patientCode: 'PT-0003', size: 6, price: 900 }, 'tok-emp')) === 'BAD_PACKAGE';
+});
+t('an empty price is refused, and so is a zero', () => {
+  const e = pkgEnv();
+  return code(call(e, 'sellPackage', { patientCode: 'PT-0003', size: 4, price: '' }, 'tok-emp')) === 'AMOUNT_REQUIRED'
+    && code(call(e, 'sellPackage', { patientCode: 'PT-0003', size: 4, price: 0 }, 'tok-emp')) === 'BAD_PACKAGE';
+});
+t('another employee\'s patient cannot be sold a package', () => {
+  const e = pkgEnv();
+  return code(call(e, 'sellPackage', { patientCode: 'PT-0005', size: 4, price: 900 }, 'tok-emp')) === 'PATIENT_NOT_FOUND';
+});
+t('a session drawn against a package carries no amount and uses one session', () => {
+  const e = pkgEnv();
+  const sold = call(e, 'sellPackage', { patientCode: 'PT-0003', size: 4, price: 1200 }, 'tok-emp');
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0003',
+    packageId: sold.data.packageId, amount: 250 }, 'tok-emp');
+  const row = lastBooking(e);
+  const pkg = e.store.Packages[e.store.Packages.length - 1];
+  return r.ok && Number(row[bookCol('Amount')]) === 0 && String(row[bookCol('PackageID')]) === sold.data.packageId
+    && Number(pkg[7]) === 3;
+});
+t('a package session needs no price of its own', () => {
+  const e = pkgEnv();
+  const sold = call(e, 'sellPackage', { patientCode: 'PT-0003', size: 2, price: 500 }, 'tok-emp');
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0003',
+    packageId: sold.data.packageId }, 'tok-emp');
+  return r.ok && Number(lastBooking(e)[bookCol('Amount')]) === 0;
+});
+t('a package with no sessions left refuses another one', () => {
+  const e = pkgEnv();
+  const sold = call(e, 'sellPackage', { patientCode: 'PT-0003', size: 2, price: 500 }, 'tok-emp');
+  call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0003', packageId: sold.data.packageId }, 'tok-emp');
+  call(e, 'addBooking', { date: cairoIso(3), time: '09:00', roomId: 'R1', patientCode: 'PT-0003', packageId: sold.data.packageId }, 'tok-emp');
+  const third = call(e, 'addBooking', { date: cairoIso(4), time: '09:00', roomId: 'R1', patientCode: 'PT-0003', packageId: sold.data.packageId }, 'tok-emp');
+  return code(third) === 'PACKAGE_EMPTY';
+});
+t('an expired package refuses a session', () => {
+  const e = pkgEnv();
+  const sold = call(e, 'sellPackage', { patientCode: 'PT-0003', size: 4, price: 900, purchasedAt: '2026-01-05' }, 'tok-emp');
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0003', packageId: sold.data.packageId }, 'tok-emp');
+  return code(r) === 'PACKAGE_EXPIRED';
+});
+t('a package sold to another patient is not used by this one', () => {
+  const e = pkgEnv();
+  const sold = call(e, 'sellPackage', { patientCode: 'PT-0003', size: 4, price: 900 }, 'tok-emp');
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0001', packageId: sold.data.packageId }, 'tok-emp');
+  return code(r) === 'PACKAGE_NOT_FOUND';
+});
+t('an employee sees only their own patients\' packages', () => {
+  const e = pkgEnv();
+  call(e, 'sellPackage', { patientCode: 'PT-0003', size: 4, price: 900 }, 'tok-emp');
+  call(e, 'sellPackage', { patientCode: 'PT-0005', size: 8, price: 1600 }, 'tok-admin');
+  const mine = call(e, 'packages', {}, 'tok-emp');
+  const all = call(e, 'packages', {}, 'tok-admin');
+  return mine.ok && mine.data.packages.length === 1 && all.data.packages.length === 2
+    && mine.data.sizes.join(',') === '2,4,8' && mine.data.months === 3;
+});
 
 // ---- Report ----
 console.log('\nResults by group:');
