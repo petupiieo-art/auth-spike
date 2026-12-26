@@ -59,17 +59,20 @@ window.Quick = (function () {
     var failed = handlers.failed || function () {};
     wire();
     var before = { status: booking.status, paid: booking.paid, amount: booking.amount, method: booking.method || '' };
-    // The row moves first so the tap feels like a tap; the server's answer is what stays.
+    // The row moves first so the tap feels like a tap; the server's answer is what stays. The way back is offered at
+    // the same moment, not after the round trip: waiting for the server would leave a change on screen with no undo
+    // for as long as the call takes, which is the worst of both.
     apply(kind === 'attend' ? { status: 'COMPLETED' } : { paid: true, paidAmount: booking.amount, method: 'CASH' });
+    offer(handlers.label || 'تم', function () { undo(kind, booking, before, handlers); });
     var call = kind === 'attend'
       ? Data.updateBooking({ bookingId: booking.bookingId, status: 'COMPLETED' })
       : Data.payBooking({ bookingId: booking.bookingId, amount: booking.amount, method: 'CASH' });
     return call.then(function (r) {
       if (r && r.booking) apply(fromRow(r.booking));
-      offer(handlers.label || 'تم', function () { undo(kind, booking, before, handlers); });
       return r;
     }).catch(function (e) {
       apply(before);                        // back to exactly what the row said before the tap
+      hideBar();                            // there is nothing to undo: the change never happened
       failed(e && e.code);
       throw e;
     });

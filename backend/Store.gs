@@ -175,7 +175,7 @@ function storeRows_(key) {
 var STORE_SS = null;
 var STORE_MEM = {};
 var STORE_CACHE_VERSION_KEY = 'storeVersion';
-var STORE_CACHE_SECONDS = 60;
+var STORE_CACHE_SECONDS = 180;
 var STORE_CACHE_CHUNK = 90000;   // CacheService refuses a value over 100KB, so a big tab is stored in pieces
 var STORE_CACHE_PIECES = 12;
 
@@ -1083,8 +1083,14 @@ function storeAddBooking_(user, payload) {
       PatientCode: input.patientCode, PackageID: input.packageId || ''
     });
     if (input.packageId) storePackageSpend_(input.packageId, storeNow_().iso);
-    storeCacheBust_();                     // what follows must be read from the sheet, not from before the write
-    return { bookingId: id, packageId: input.packageId || '', booking: storeBookingRowById_(user, id) };
+    storeCacheBust_();                     // the next read must be the sheet, not a copy from before the write
+    // The row just written is the row to reply with: reading the tab again would only cost another round trip.
+    var wrote = {
+      BookingID: id, Date: input.date, Time: input.time, DurationMin: input.durationMin, RoomID: input.roomId,
+      EmployeeID: input.employeeId, ClientName: input.clientName, Status: 'SCHEDULED', Amount: input.amount,
+      Paid: 'FALSE', Method: '', Notes: '', PatientCode: input.patientCode, PackageID: input.packageId || ''
+    };
+    return { bookingId: id, packageId: input.packageId || '', booking: storeBookingOut_(wrote, rooms, null) };
   } finally {
     lock.releaseLock();
   }
@@ -1102,19 +1108,23 @@ function storeUpdateBooking_(user, payload) {
     if (!row) throw fail_('NOT_FOUND');           // someone else's booking looks exactly like a missing one
     var input = storeBookingInput_(user, payload, rooms, rows, row);
     var wasPaid = storeBool_(row.Paid);
+    var wasAmount = storeMoney_(row.Amount);
     storeBookingUpdate_(row._tab, row._row, {
       Date: input.date, Time: input.time, DurationMin: input.durationMin, RoomID: input.roomId,
       EmployeeID: input.employeeId, ClientName: input.clientName, Status: input.status,
       Amount: input.amount, Paid: input.paid ? 'TRUE' : 'FALSE', Method: input.method
     });
-    // The flag and the money move together. A session with no amount on it has nothing to record.
+    // The flag and the money move together. A session with no amount on it has nothing to record, and a session that
+    // was already paid at the same amount needs no new payment row: marking it attended must not touch the money.
     if (input.paid) {
-      if (storeMoney_(input.amount) > 0) storeSettleBooking_(user, { bookingId: id }, { method: input.method });
+      if (storeMoney_(input.amount) > 0 && (!wasPaid || storeMoney_(input.amount) !== wasAmount)) {
+        storeSettleBooking_(user, { bookingId: id }, { method: input.method });
+      }
     } else if (wasPaid) {
       storeUnsettleBooking_(user, id);
     }
     storeCacheBust_();
-    return { bookingId: id, booking: storeBookingRowById_(user, id) };
+    return { bookingId: id, booking: storeBookingRowById_(user, id, storeRowAfter_(row, input)) };
   } finally {
     lock.releaseLock();
   }
@@ -1371,7 +1381,7 @@ function storeSettleBooking_(user, booking, opts) {
   return {
     paymentId: paymentId, bookingId: id, amount: split.total, method: method, date: date,
     employeeShare: split.employee, adminShare: split.admin, sharePct: split.pct,
-    booking: storeBookingRowById_(user, id)
+    booking: storeBookingRowById_(user, id, storeRowAfter_(row, { paid: true, method: method }))
   };
 }
 
@@ -1387,7 +1397,7 @@ function storeUnsettleBooking_(user, bookingId) {
   mine.forEach(function (p) { storeRemoveRow_('payments', p._row); });
   storeBookingUpdate_(row._tab, row._row, { Paid: 'FALSE', Method: '' });
   storeCacheBust_();
-  return { bookingId: id, removed: mine.length, booking: storeBookingRowById_(user, id) };
+  return { bookingId: id, removed: mine.length, booking: storeBookingRowById_(user, id, storeRowAfter_(row, { paid: false, method: '' })) };
 }
 
 // One-time: a payment row for every session already marked paid that has none. Safe to run twice: a session that
@@ -1436,10 +1446,30 @@ function storePaymentFor_(bookingId) {
   return { PaymentID: paymentId, Date: last, Amount: amount };
 }
 
-function storeBookingRowById_(user, bookingId) {
+// The row as the write left it, worked out from the row that was read and the fields the write changed. This keeps
+// the reply honest without paying for another tab read; the payment is still read fresh, because money is not guessed.
+function storeRowAfter_(row, input) {
+  var out = {};
+  Object.keys(row).forEach(function (k) { out[k] = row[k]; });
+  if (input.status !== undefined) out.Status = input.status;
+  if (input.date !== undefined) out.Date = input.date;
+  if (input.time !== undefined) out.Time = input.time;
+  if (input.durationMin !== undefined) out.DurationMin = input.durationMin;
+  if (input.roomId !== undefined) out.RoomID = input.roomId;
+  if (input.employeeId !== undefined) out.EmployeeID = input.employeeId;
+  if (input.clientName !== undefined) out.ClientName = input.clientName;
+  if (input.patientCode !== undefined) out.PatientCode = input.patientCode;
+  if (input.packageId !== undefined) out.PackageID = input.packageId;
+  if (input.amount !== undefined) out.Amount = input.amount;
+  if (input.paid !== undefined) out.Paid = input.paid ? 'TRUE' : 'FALSE';
+  if (input.method !== undefined) out.Method = input.method;
+  return out;
+}
+
+function storeBookingRowById_(user, bookingId, known) {
   var rooms = storeRows_('rooms'), staff = storeRows_('staff');
   var id = String(bookingId || '').trim();
-  var row = storeBookingRows_(staff, user.role === 'ADMIN' ? '' : String(user.employeeId || ''))
+  var row = known || storeBookingRows_(staff, user.role === 'ADMIN' ? '' : String(user.employeeId || ''))
     .filter(function (b) { return String(b.BookingID).trim() === id; })[0];
   if (!row) return null;
   return storeBookingOut_(row, rooms, storePaymentFor_(id));

@@ -151,8 +151,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = 'f22bb12a2d1466036937c913d8535d657b68c5a482f6596de96b8dae07ee0ac4';
-const EXPECTED_VERSION = 'auth-spike-r28';
+const EXPECTED_SHA = 'f06aba7bda09ce3e42a33370ce72d7a872c4792dad8b3dc837a7df67c4f55ab6';
+const EXPECTED_VERSION = 'auth-spike-r29';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
