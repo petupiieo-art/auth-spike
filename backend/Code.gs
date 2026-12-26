@@ -50,10 +50,13 @@
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r18';
+var CODE_VERSION = 'auth-spike-r19';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
+// Optional, additive: when the column exists its value is the name a screen shows. A sheet without it behaves
+// exactly as before, and the column is never read for any access decision.
+var USERS_OPTIONAL_HEADERS = ['DisplayName'];
 var CLIENTS_HEADERS = ['ClientID', 'EmployeeID', 'Name'];
 var ROLES = ['ADMIN', 'EMPLOYEE'];
 var JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
@@ -361,6 +364,8 @@ function authorize_(ident) {
       if (col[n] === -1) throw fail_('USER_CONFIG_ERROR');
     });
     if (h.indexOf('Status') !== -1) throw fail_('USER_CONFIG_ERROR');
+    // DisplayName is optional: absent means every row falls back to the Google name, as before.
+    var dnCol = h.indexOf('DisplayName');
 
     // Read records and fail closed on duplicates anywhere (never "first match wins").
     var records = [], seenEmail = Object.create(null), seenSub = Object.create(null);
@@ -370,7 +375,8 @@ function authorize_(ident) {
         email: String(rows[i][col.Email]).trim().toLowerCase(),
         sub: String(rows[i][col.GoogleSub]).trim(),
         role: String(rows[i][col.Role]),                 // exact value: no trimming, no case folding
-        employeeId: String(rows[i][col.EmployeeID]).trim()
+        employeeId: String(rows[i][col.EmployeeID]).trim(),
+        displayName: dnCol === -1 ? '' : String(rows[i][dnCol] || '').trim()
       };
       if (!rec.email && !rec.sub && !rec.role.trim() && !rec.employeeId) continue; // blank row
       if (rec.email) { if (seenEmail[rec.email]) throw fail_('USER_CONFIG_ERROR'); seenEmail[rec.email] = true; }
@@ -409,6 +415,7 @@ function authorize_(ident) {
       email: ident.email,
       sub: ident.sub,
       name: ident.name || '',
+      displayName: match.displayName || '',
       role: match.role,
       employeeId: match.role === 'EMPLOYEE' ? match.employeeId : '',
       suspensionEnforced: enforceAccess

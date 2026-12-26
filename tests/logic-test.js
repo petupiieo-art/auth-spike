@@ -151,8 +151,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '595ebe4f3cc0af4c8060d311e4a12ad9e425be6e9f8b9681ee24518ad8a7aee7';
-const EXPECTED_VERSION = 'auth-spike-r18';
+const EXPECTED_SHA = '53f95ce1e1a2bfdedbc95b823e0805a5881b2963f8146afd22499e3df2c68cbd';
+const EXPECTED_VERSION = 'auth-spike-r19';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -596,6 +596,23 @@ t('the admin gets the whole place: today\'s five rows, counted by status', () =>
   return r.ok && r.data.scope === 'ADMIN' && r.data.todayStats.sessions === 5
     && r.data.todayStats.booked === 2 && r.data.todayStats.completed === 1 && r.data.todayStats.cancelled === 1
     && r.data.todayStats.noshow === 0; });
+t('a DisplayName column, when the sheet has one, is the name both screens show', () => {
+  const H7 = H.concat(['DisplayName']);
+  const users = [H7, USER({ Email:'gmail1@gmail.com', Role:'ADMIN' }).concat(['ياسين اشرف']),
+                 USER({ Email:'gmail2@gmail.com', Role:'EMPLOYEE', EmployeeID:'EMP-A' }).concat(['ياسمين'])];
+  const store = STORE({});
+  const e = makeCtx({ Users: users, Clients_Canary: CLIENTS() }, { MEEAD_DB_ID: 'DB1' }, { store: store });
+  e.store = store;
+  const adm = call(e, 'whoami', {}, 'tok-admin');
+  const emp = call(e, 'whoami', {}, 'tok-emp');
+  const d = call(e, 'dashboard', {}, 'tok-admin');
+  return adm.ok && adm.data.name === 'ياسين اشرف' && emp.ok && emp.data.name === 'ياسمين' && d.ok && d.data.me.name === 'ياسين اشرف';
+});
+t('a sheet with no DisplayName column still names the admin from Google, as before', () => {
+  const e = dashEnv();
+  const adm = call(e, 'whoami', {}, 'tok-admin-named');
+  return adm.ok && adm.data.name === 'ياسين اشرف';
+});
 t('whoami carries the name a screen should show: Staff for an employee, Google for the admin', () => {
   const e = dashEnv();
   const emp = call(e, 'whoami', {}, 'tok-emp');

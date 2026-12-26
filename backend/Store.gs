@@ -262,6 +262,9 @@ function storeNow_() {
 // The name a screen puts next to the account. Staff owns an employee's name; an admin has no Staff row, so Google's
 // name from the token is used, and the email prefix only stands in when neither exists.
 function storeDisplayName_(user, staffRows) {
+  // 1) the DisplayName column, when the sheet has one and the row sets it  2) the employee's name in Staff
+  // 3) Google's name from the verified token  4) the email prefix.
+  if (String(user.displayName || '').trim()) return String(user.displayName).trim();
   var staff = staffRows || storeRows_('staff');
   var me = storeStaff_(staff, user.employeeId);
   if (me && String(me.Name).trim()) return String(me.Name).trim();
