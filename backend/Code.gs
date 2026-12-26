@@ -50,7 +50,7 @@
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r19';
+var CODE_VERSION = 'auth-spike-r20';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -76,6 +76,9 @@ var POLICY = {
   payBooking: ['ADMIN', 'EMPLOYEE'],
   unpayBooking: ['ADMIN', 'EMPLOYEE'],
   backfillPayments: ['ADMIN'],
+  backfillPatients: ['ADMIN'],
+  patients:   ['ADMIN', 'EMPLOYEE'],
+  patientSearch: ['ADMIN', 'EMPLOYEE'],
   myClients:  ['EMPLOYEE'],
   getClient:  ['ADMIN', 'EMPLOYEE'],
   allClients: ['ADMIN']
@@ -472,6 +475,15 @@ function route_(action, payload, user) {
 
     case 'bookings':
       return storeBookings_(user, payload.date);
+
+    case 'patients':        // the employee's own list; the admin sees every patient and whose it is
+      return storePatientList_(user);
+
+    case 'patientSearch':   // a code matches exactly, a name comes back as a list to pick from
+      return { results: storePatientSearch_(user, payload.q) };
+
+    case 'backfillPatients':
+      return storeBackfillPatients_(user);
 
     case 'addBooking':
       return storeAddBooking_(user, payload);

@@ -151,8 +151,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '53f95ce1e1a2bfdedbc95b823e0805a5881b2963f8146afd22499e3df2c68cbd';
-const EXPECTED_VERSION = 'auth-spike-r19';
+const EXPECTED_SHA = '2b3e8f8cb1fa60aab00cd213d83103e7dc25d296b45c43c035b0ae323dfc4f70';
+const EXPECTED_VERSION = 'auth-spike-r20';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -533,7 +533,17 @@ G('14 Phase 2 dashboard: real numbers, from the session, never from the browser'
 const STAFF = () => [['EmployeeID','Name','RoomID','EmployeeSharePct','Status','BookingsTab'],
   ['EMP-A','ياسمين','R1',70,'ACTIVE','BookEMP-A'],['EMP-B','منة','R2',65,'ACTIVE','BookEMP-B']];
 const ROOMS = () => [['RoomID','Name','OpenFrom','OpenTo'],['R1','غرفة 1','10:00','18:00'],['R2','غرفة 2','12:00','20:00']];
-const BOOK_HEAD = ['BookingID','Date','Time','DurationMin','RoomID','EmployeeID','ClientName','Status','Amount','Paid','Method','Notes'];
+const BOOK_HEAD = ['BookingID','Date','Time','DurationMin','RoomID','EmployeeID','ClientName','Status','Amount','Paid','Method','Notes','PatientCode'];
+const PAT_HEAD = ['PatientCode','Name','Phone','EmployeeID','CreatedAt'];
+const PAT = (o) => PAT_HEAD.map(h => o[h] !== undefined ? o[h] : '');
+// Each patient belongs to the employee who registered them.
+const PATIENTS = () => [PAT_HEAD,
+  PAT({ PatientCode:'PT-0001', Name:'منة الله', EmployeeID:'EMP-A' }),
+  PAT({ PatientCode:'PT-0002', Name:'يوسف', EmployeeID:'EMP-A' }),
+  PAT({ PatientCode:'PT-0003', Name:'أميرة', EmployeeID:'EMP-A' }),
+  PAT({ PatientCode:'PT-0004', Name:'نور', EmployeeID:'EMP-A' }),
+  PAT({ PatientCode:'PT-0005', Name:'سلمى', EmployeeID:'EMP-B' }),
+  PAT({ PatientCode:'PT-0006', Name:'هدى', EmployeeID:'EMP-B' })];
 const PAY_HEAD = ['PaymentID','Date','BookingID','Amount','Method','EmployeeID','EmployeeShare','AdminShare','RecordedAt'];
 const cairoIso = (offsetDays) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric',
   month: '2-digit', day: '2-digit' }).format(new Date(Date.now() + (offsetDays || 0) * 86400000));
@@ -574,6 +584,7 @@ const STORE = (o) => {
   if (o.staff !== null) store.Staff = o.staff || STAFF();
   if (o.rooms !== null) store.Rooms = o.rooms || ROOMS();
   if (o.payments !== null) store.Payments = o.payments || PAYMENTS();
+  if (o.patients !== null) store.Patients = o.patients || PATIENTS();
   Object.assign(store, tabsFor(o.bookings || BOOKINGS(), store.Staff));
   return store;
 };
@@ -950,6 +961,69 @@ t('running the backfill twice creates nothing the second time', () => {
 });
 t('the backfill is admin-only', () =>
   code(call(payEnv(), 'backfillPayments', {}, 'tok-emp')) === 'FORBIDDEN');
+
+// ---- Patients: each employee's own list ----
+t('an employee searches only their own patients, and sees nobody else\'s', () => {
+  const e = bookEnv();
+  const mine = call(e, 'patientSearch', { q: 'منة' }, 'tok-emp');
+  const theirs = call(e, 'patientSearch', { q: 'سلمى' }, 'tok-emp');
+  return mine.ok && mine.data.results.length === 1 && mine.data.results[0].patientCode === 'PT-0001'
+    && mine.data.results[0].employeeId === undefined && theirs.ok && theirs.data.results.length === 0;
+});
+t('a code matches exactly and wins outright', () => {
+  const e = bookEnv();
+  const r = call(e, 'patientSearch', { q: 'pt-0003' }, 'tok-emp');
+  return r.ok && r.data.results.length === 1 && r.data.results[0].name === 'أميرة';
+});
+t('the admin sees every patient and whose each one is', () => {
+  const e = bookEnv();
+  const r = call(e, 'patientSearch', { q: 'سلمى' }, 'tok-admin');
+  return r.ok && r.data.results.length === 1 && r.data.results[0].employeeId === 'EMP-B';
+});
+t('a booking by code stores that patient\'s code and name', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0003', amount: 250 }, 'tok-emp');
+  const row = lastBooking(e);
+  return r.ok && row[bookCol('PatientCode')] === 'PT-0003' && row[bookCol('ClientName')] === 'أميرة';
+});
+t('another employee\'s code is simply not found, never used', () => {
+  const e = bookEnv();
+  const before = tabRows(e, 'EMP-A').length;
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', patientCode: 'PT-0005', amount: 250 }, 'tok-emp');
+  return code(r) === 'PATIENT_NOT_FOUND' && tabRows(e, 'EMP-A').length === before;
+});
+t('a new name becomes a patient owned by that employee, and the session carries its code', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250 }, 'tok-emp');
+  const row = lastBooking(e);
+  const added = e.store.Patients[e.store.Patients.length - 1];
+  return r.ok && added[1] === 'سارة' && added[3] === 'EMP-A' && row[bookCol('PatientCode')] === added[0];
+});
+t('a name that is already in that employee\'s list links to it instead of duplicating it', () => {
+  const e = bookEnv();
+  const before = e.store.Patients.length;
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'أميرة', amount: 250 }, 'tok-emp');
+  return r.ok && e.store.Patients.length === before && lastBooking(e)[bookCol('PatientCode')] === 'PT-0003';
+});
+t('the patient backfill turns the names already in a tab into patients and links every row', () => {
+  const store = STORE({ patients: [PAT_HEAD] });
+  const e = bookEnv({ store: store });
+  const r = call(e, 'backfillPatients', {}, 'tok-admin');
+  const rows = e.store['BookEMP-A'];
+  const linked = rows.slice(1).filter(x => String(x[bookCol('PatientCode')]).trim()).length;
+  const names = e.store.Patients.slice(1).map(x => x[1]).sort();
+  return r.ok && r.data.created === 6 && linked === 4 && names.length === 6;
+});
+t('the patient backfill is safe to run twice', () => {
+  const store = STORE({ patients: [PAT_HEAD] });
+  const e = bookEnv({ store: store });
+  call(e, 'backfillPatients', {}, 'tok-admin');
+  const n = e.store.Patients.length;
+  const again = call(e, 'backfillPatients', {}, 'tok-admin');
+  return again.ok && again.data.created === 0 && e.store.Patients.length === n;
+});
+t('the patient backfill is admin-only', () =>
+  code(call(bookEnv(), 'backfillPatients', {}, 'tok-emp')) === 'FORBIDDEN');
 
 // ---- Report ----
 console.log('\nResults by group:');

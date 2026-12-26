@@ -33,12 +33,13 @@ var STORE_PROP_DB = 'MEEAD_DB_ID';
 var STORE_STATUSES = ['SCHEDULED', 'COMPLETED', 'CANCELLED', 'NOSHOW'];
 var STORE_NEXT_LIMIT = 5;
 var STORE_BOOKING_HEADERS = ['BookingID', 'Date', 'Time', 'DurationMin', 'RoomID', 'EmployeeID', 'ClientName',
-                             'Status', 'Amount', 'Paid', 'Method', 'Notes'];
+                             'Status', 'Amount', 'Paid', 'Method', 'Notes', 'PatientCode'];
 var STORE_TABS = {
   staff:    ['Staff',    ['EmployeeID', 'Name', 'RoomID', 'EmployeeSharePct', 'Status', 'BookingsTab']],
   rooms:    ['Rooms',    ['RoomID', 'Name', 'OpenFrom', 'OpenTo']],
   payments: ['Payments', ['PaymentID', 'Date', 'BookingID', 'Amount', 'Method', 'EmployeeID', 'EmployeeShare',
-                          'AdminShare', 'RecordedAt']]
+                          'AdminShare', 'RecordedAt']],
+  patients: ['Patients', ['PatientCode', 'Name', 'Phone', 'EmployeeID', 'CreatedAt']]
 };
 var STORE_WEEKDAYS_AR = { 1: 'الاثنين', 2: 'الثلاثاء', 3: 'الأربعاء', 4: 'الخميس', 5: 'الجمعة', 6: 'السبت', 7: 'الأحد' };
 
@@ -214,6 +215,78 @@ function storeBookingRows_(staff) {
     });
   });
   return out;
+}
+
+/* ---------- patients: each employee's own list, one row per patient ---------- */
+// A patient belongs to the employee who registered them. Every read goes through storePatientScope_, so opening a
+// patient up to a second employee later means changing that one function, not the screens.
+function storePatientScope_(user) {
+  var me = String(user.employeeId || '').trim();
+  return function (p) {
+    return user.role === 'ADMIN' || String(p.EmployeeID || '').trim() === me;
+  };
+}
+
+function storePatientOut_(p, showOwner) {
+  var out = {
+    patientCode: String(p.PatientCode || '').trim(),
+    name: String(p.Name || '').trim(),
+    phone: String(p.Phone || '').trim()
+  };
+  if (showOwner) out.employeeId = String(p.EmployeeID || '').trim();
+  return out;
+}
+
+function storePatientByCode_(user, code) {
+  var c = String(code || '').trim().toUpperCase();
+  if (!c) return null;
+  var hit = storeRows_('patients').filter(function (p) {
+    return String(p.PatientCode || '').trim().toUpperCase() === c && storePatientScope_(user)(p);
+  });
+  return hit.length ? hit[0] : null;
+}
+
+// A code matches exactly and wins outright; a name matches as a substring and comes back as a short list to pick from.
+function storePatientSearch_(user, query) {
+  var q = String(query || '').trim();
+  if (!q) return [];
+  var scope = storePatientScope_(user), showOwner = user.role === 'ADMIN';
+  var rows = storeRows_('patients').filter(scope);
+  var exact = rows.filter(function (p) { return String(p.PatientCode || '').trim().toUpperCase() === q.toUpperCase(); });
+  if (exact.length) return exact.slice(0, 1).map(function (p) { return storePatientOut_(p, showOwner); });
+  var needle = q.toLowerCase();
+  return rows.filter(function (p) { return String(p.Name || '').toLowerCase().indexOf(needle) > -1; })
+    .slice(0, 10)
+    .map(function (p) { return storePatientOut_(p, showOwner); });
+}
+
+function storePatientList_(user) {
+  var showOwner = user.role === 'ADMIN';
+  return storeRows_('patients').filter(storePatientScope_(user))
+    .map(function (p) { return storePatientOut_(p, showOwner); });
+}
+
+function storePatientMax_(rows) {
+  var max = 0;
+  rows.forEach(function (p) {
+    var m = /^PT-(\d+)$/.exec(String(p.PatientCode || '').trim().toUpperCase());
+    if (m) max = Math.max(max, Number(m[1]));
+  });
+  return max;
+}
+
+function storePatientCode_(n) {
+  return 'PT-' + ('0000' + n).slice(-4);
+}
+
+function storePatientAppend_(name, phone, employeeId) {
+  var rows = storeRows_('patients');
+  var code = storePatientCode_(storePatientMax_(rows) + 1);
+  storeBookingAppend_(STORE_TABS.patients[0], {
+    PatientCode: code, Name: name, Phone: phone || '', EmployeeID: employeeId, CreatedAt: storeNow_().iso
+  });
+  // Sheet shape, like every other row this module hands back internally.
+  return { PatientCode: code, Name: name, Phone: phone || '', EmployeeID: employeeId };
 }
 
 function storeBookingTabFor_(staff, employeeId) {
@@ -429,7 +502,8 @@ function storeAddBooking_(user, payload) {
     storeBookingAppend_(storeBookingTabFor_(staff, input.employeeId), {
       BookingID: id, Date: input.date, Time: input.time, DurationMin: input.durationMin,
       RoomID: input.roomId, EmployeeID: input.employeeId, ClientName: input.clientName,
-      Status: 'SCHEDULED', Amount: input.amount, Paid: 'FALSE', Method: '', Notes: ''
+      Status: 'SCHEDULED', Amount: input.amount, Paid: 'FALSE', Method: '', Notes: '',
+      PatientCode: input.patientCode
     });
     return { bookingId: id };
   } finally {
@@ -468,6 +542,70 @@ function storeUpdateBooking_(user, payload) {
 
 // One place for what a booking may be. An employee can never write onto another employee's row, whatever the
 // payload says: the employee id comes from the session, not from the browser.
+// The names already sitting in the employee tabs become patients, each owned by the employee whose tab it is, and
+// every row gets its patient's code. Safe to run again: a row that already has a code is left alone.
+function storeBackfillPatients_(user) {
+  if (user.role !== 'ADMIN') throw fail_('FORBIDDEN');
+  var lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (x) { throw fail_('BUSY'); }
+  try {
+    var staff = storeRows_('staff');
+    var tabs = storeBookingTabs_(staff);
+    var existing = storeRows_('patients');
+    var byKey = {};
+    existing.forEach(function (p) {
+      var k = String(p.EmployeeID || '').trim() + '|' + String(p.Name || '').trim().toLowerCase();
+      if (!byKey[k]) byKey[k] = String(p.PatientCode || '').trim();
+    });
+    var max = storePatientMax_(existing);
+    var created = 0, linked = 0, already = 0;
+    var newRows = [];
+    tabs.forEach(function (t) {
+      var sh = storeSheet_(t.tab);
+      var values = sh.getDataRange().getValues();
+      if (!values.length) return;
+      var head = values[0].map(function (x) { return String(x).trim(); });
+      var iName = head.indexOf('ClientName'), iCode = head.indexOf('PatientCode');
+      if (iName === -1) throw fail_('STORE_NOT_READY');
+      if (iCode === -1) {                       // an older tab: add the column, then read the grid again
+        sh.getRange(1, head.length + 1).setValue('PatientCode');
+        values = sh.getDataRange().getValues();
+        head = values[0].map(function (x) { return String(x).trim(); });
+        iCode = head.indexOf('PatientCode');
+      }
+      var changed = false;
+      for (var r = 1; r < values.length; r++) {
+        if (String(values[r][iCode] || '').trim()) { already++; continue; }
+        var name = String(values[r][iName] || '').trim();
+        if (!name) continue;
+        var key = t.employeeId + '|' + name.toLowerCase();
+        var code = byKey[key];
+        if (!code) {
+          code = storePatientCode_(++max);
+          byKey[key] = code;
+          newRows.push([code, name, '', t.employeeId, storeNow_().iso]);
+          created++;
+        }
+        values[r][iCode] = code;
+        changed = true;
+        linked++;
+      }
+      if (changed) {
+        sh.getRange(1, iCode + 1, values.length, 1).setValues(values.map(function (row, idx) {
+          return [idx === 0 ? 'PatientCode' : row[iCode]];
+        }));
+      }
+    });
+    if (newRows.length) {
+      var psh = storeSheet_(STORE_TABS.patients[0]);
+      psh.getRange(psh.getLastRow() + 1, 1, newRows.length, STORE_TABS.patients[1].length).setValues(newRows);
+    }
+    return { created: created, linked: linked, already: already };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function storeBookingInput_(user, payload, rooms, rows, existing) {
   var isAdmin = user.role === 'ADMIN';
   var base = existing || {};
@@ -480,12 +618,29 @@ function storeBookingInput_(user, payload, rooms, rows, existing) {
   // A session imported from the clinic sheet may have no time on it. Editing one - to mark it paid, say - must not
   // force a time that was never recorded. A new booking still needs one.
   if (!time && !(existing && !storeHhmm_(base.Time))) throw fail_('BAD_BOOKING');
-  var clientName = String(pick('clientName', base.ClientName) || '').trim();
-  if (!clientName) throw fail_('BAD_BOOKING');
   var roomId = String(pick('roomId', base.RoomID) || '').trim();
   if (!storeRoom_(rooms, roomId)) throw fail_('BAD_BOOKING');
   var employeeId = isAdmin ? String(pick('employeeId', base.EmployeeID) || '').trim() : String(user.employeeId || '');
   if (isAdmin && !employeeId) throw fail_('BAD_BOOKING');
+
+  // The patient behind the session. A code must be one of this employee's own patients; a name is looked up in that
+  // same list, and a name with no match becomes a new patient owned by the employee the session belongs to.
+  var nameIn = String(pick('clientName', base.ClientName) || '').trim();
+  var codeIn = String(pick('patientCode', base.PatientCode) || '').trim();
+  var owned = storeRows_('patients').filter(function (p) { return String(p.EmployeeID || '').trim() === employeeId; });
+  var patient = null;
+  if (codeIn) {
+    patient = owned.filter(function (p) { return String(p.PatientCode || '').trim().toUpperCase() === codeIn.toUpperCase(); })[0];
+    if (!patient) throw fail_('PATIENT_NOT_FOUND');
+  } else if (!existing && nameIn) {
+    var same = owned.filter(function (p) { return String(p.Name || '').trim().toLowerCase() === nameIn.toLowerCase(); });
+    if (same.length === 1) patient = same[0];
+    else if (same.length > 1) throw fail_('PATIENT_AMBIGUOUS');   // the picker asks which one; never guess
+    else patient = storePatientAppend_(nameIn, '', employeeId);
+  }
+  var clientName = patient ? String(patient.Name || '').trim() : nameIn;
+  var patientCode = patient ? String(patient.PatientCode || '').trim() : String(base.PatientCode || '').trim();
+  if (!clientName) throw fail_('BAD_BOOKING');
   var amount = storeMoney_(pick('amount', base.Amount));
   if (amount < 0) throw fail_('BAD_BOOKING');
   var duration = Number(pick('durationMin', base.DurationMin)) || 60;
@@ -506,7 +661,7 @@ function storeBookingInput_(user, payload, rooms, rows, existing) {
 
   return {
     date: date, time: time, durationMin: duration, roomId: roomId, employeeId: employeeId,
-    clientName: clientName, amount: amount, status: status,
+    clientName: clientName, patientCode: patientCode, amount: amount, status: status,
     paid: storeBool_(pick('paid', base.Paid)), method: String(pick('method', base.Method) || '').trim()
   };
 }
@@ -522,6 +677,7 @@ function storeBookingOut_(b, rooms, payment) {
     room: room ? String(room.Name).trim() : '',
     employeeId: String(b.EmployeeID).trim(),
     client: String(b.ClientName).trim(),
+    patientCode: String(b.PatientCode || '').trim(),
     status: storeStatus_(b.Status),
     amount: storeMoney_(b.Amount),
     paid: storeBool_(b.Paid),
