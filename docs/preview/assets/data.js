@@ -121,6 +121,10 @@ window.Data = (function () {
     showAdminTabs: function (admin) {
       Array.prototype.forEach.call(document.querySelectorAll('.admin-only'), function (a) {
         if (admin) a.classList.remove('hidden'); else a.classList.add('hidden');
+        // The gear in the top bar is an icon button, so it is shown and hidden by its own class.
+        if (a.classList.contains('icon-btn')) {
+          if (admin) a.classList.add('show'); else a.classList.remove('show');
+        }
       });
     },
     counted: counted,
@@ -141,6 +145,8 @@ window.Data = (function () {
     patientCard: function (code) { return isDemo() ? Promise.resolve(DEMO_CARD) : call('patientCard', { code: code }); },
     // A patient's name and phone, corrected. The code and the owner are not fields on this form.
     updatePatient: function (p) { return isDemo() ? Promise.resolve(DEMO_CARD) : call('updatePatient', p || {}); },
+    // الإعدادات: the employees' percentages. One write, admin only, and it re-splits that employee's payment rows.
+    setShares: function (shares) { return isDemo() ? Promise.resolve({ changed: 0, employees: [] }) : call('setShares', { shares: shares || [] }); },
     // سجل التحركات: every change in the app, newest first. The admin's screen; the backend refuses an employee.
     activity: function () { return isDemo() ? Promise.resolve(DEMO_ACTIVITY) : call('activity', {}); },
     signOut: clearToken,
