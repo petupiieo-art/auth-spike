@@ -2,6 +2,7 @@
    the backend: nothing here decides what a person may see. */
 (function () {
   'use strict';
+  var shown = null;        // the last reply, so a tap can patch its row instead of refetching
 
   var MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
   var DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
@@ -93,6 +94,7 @@
       '<div class="mcard"><div class="k">' + (admin ? 'إيراد الأسبوع' : 'نصيبي الأسبوع ده') + '</div>' +
       '<div class="v tnum">' + esc(egp(m.week)) + '</div><div class="s">' + Data.counted(m.weekPayments, ['دفعة واحدة', 'دفعتين', 'دفعات', 'دفعة']) + ' من السبت</div></div>';
 
+    shown = d;
     el('nextTitle').textContent = admin ? 'الجلسات الجاية' : 'جلساتي الجاية';
     el('nextMeta').textContent = (d.next && d.next.length) ? Data.counted(d.next.length, ['جلسة واحدة', 'جلستين', 'جلسات', 'جلسة']) : '';
     var list = el('nextList');
@@ -101,14 +103,17 @@
         '<div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16" rx="4"></rect><path d="M3 9.5h18M8 3v3M16 3v3"></path></svg></div>' +
         '<b>مفيش جلسات جاية</b><p>' + (admin ? 'أول ما تتحجز جلسة هتظهر هنا.' : 'مفيش حجوزات عليك بعد كده.') + '</p></div>';
     } else {
-      list.innerHTML = d.next.map(function (x) {
+      list.innerHTML = d.next.map(function (x, i) {
         var paid = x.paid
           ? '<span class="paid">مدفوع</span>'
           : '<span class="unpaid">لسه</span>';
-        return '<div class="row">' +
+        // The same two taps as the day list, on today's sessions only: a future session is not attended yet.
+        var acts = x.date === d.today ? window.Quick.strip({ status: 'SCHEDULED', paid: x.paid, amount: x.amount }, i) : '';
+        return '<div class="row" data-i="' + i + '">' +
           '<div class="when"><b class="tnum">' + esc(clock(x.time) || 'بدون وقت') + '</b><span>' + esc(relative(x.date, d.today)) + '</span></div>' +
           '<div class="who"><b>' + esc(x.client || 'بدون اسم') + '</b><span>' + esc(x.room || '') + '</span></div>' +
-          '<div class="amt tnum">' + esc(egp(x.amount)) + paid + '</div></div>';
+          '<div class="amt tnum">' + esc(egp(x.amount)) + paid + '</div>' +
+          '<div class="acts">' + acts + '</div></div>';
       }).join('');
     }
 
@@ -116,6 +121,16 @@
       ? 'إنت شايف المركز كله: حجوزات كل الموظفين والغرف، والإيراد كامل.'
       : 'إنت بتشوف حجوزاتك إنت بس ونصيبك من الإيراد. حجوزات باقي المركز مش ظاهرة لك.';
     el('foot').textContent = 'آخر تحديث ' + clock(new Date().toTimeString().slice(0, 5)) + ' · البيانات من Google Sheets';
+  }
+
+  // The row changes at once, but the totals above it are the server's numbers: they are fetched again rather than
+  // added up here, so nothing on this screen is a figure the backend did not say.
+  var refreshTimer = null;
+  function refreshSoon() {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(function () {
+      Data.dashboard().then(function (d) { render(d); }).catch(function () { /* the row already shows the truth */ });
+    }, 600);
   }
 
   function load() {
@@ -132,6 +147,26 @@
 
     var list = el('nextList');
     if (list) list.innerHTML = '<div class="loading">بنجيب بيانات النهارده…</div>';
+    if (list && !list.getAttribute('data-wired')) {
+      list.setAttribute('data-wired', '1');
+      list.addEventListener('click', function (ev) {
+        var button = ev.target.closest ? ev.target.closest('.act') : null;
+        if (!button || !shown || !shown.next) return;
+        var x = shown.next[Number(button.getAttribute('data-i'))];
+        if (!x) return;
+        var b = { bookingId: x.bookingId, status: 'SCHEDULED', paid: x.paid, amount: x.amount, method: x.method || '' };
+        var kind = button.getAttribute('data-act');
+        Quick.tap(kind, b, {
+          label: kind === 'attend' ? 'تم تسجيل حضور ' + (x.client || 'الجلسة') : 'تم تسجيل ' + egp(x.amount) + ' مدفوعة',
+          apply: function (patch) {
+            for (var k in patch) { if (Object.prototype.hasOwnProperty.call(patch, k)) { b[k] = patch[k]; x[k] = patch[k]; } }
+            render(shown);
+          },
+          failed: function (code) { var m = errorText(code); fail(m[0], m[1]); },
+          undone: function () { refreshSoon(); }
+        }).then(refreshSoon).catch(function () { /* the row is already back */ });
+      });
+    }
     var settled = false;
     var timer = setTimeout(function () {
       if (!settled) fail('السيرفر بياخد وقت أطول من المعتاد.', 'جرّب تحديث الصفحة بعد شوية.');

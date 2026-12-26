@@ -60,6 +60,51 @@
     return 'مش عارفين نحفظ دلوقتي (' + code + ').';
   }
 
+  // Who is asking comes with the day itself, so opening this screen is one call instead of two.
+  function applyWho(who) {
+    who = who || {};
+    state.admin = who.role === 'ADMIN' || Data.isDemo();
+    el('meName').textContent = String(who.name || '').trim() || (who.email ? String(who.email).split('@')[0] : 'ميعاد');
+    el('meRole').textContent = state.admin ? 'مدير المركز' : 'موظف';
+    if (window.Data.showAdminTabs) Data.showAdminTabs(state.admin);
+  }
+
+  // The server sends the row it wrote, so the day is patched rather than fetched all over again.
+  function patchDay(row) {
+    if (!state.data || !row) { return load(state.date); }
+    var list = state.data.bookings || [], at = -1, i;
+    for (i = 0; i < list.length; i++) { if (list[i].bookingId === row.bookingId) { at = i; break; } }
+    if (row.date !== state.date) {           // it moved to another day: it no longer belongs on this one
+      if (at >= 0) list.splice(at, 1);
+      render();
+      return;
+    }
+    if (at >= 0) list[at] = row; else list.push(row);
+    list.sort(function (a, b) {
+      var ta = a.time || '', tb = b.time || '';
+      if (!ta !== !tb) return ta ? -1 : 1;
+      return ta < tb ? -1 : ta > tb ? 1 : 0;
+    });
+    render();
+  }
+
+  // A tap on «حضر» or «دفع»: the row changes now, the server decides, and the bar offers the way back.
+  function quickAct(button) {
+    if (!state.data) return;
+    var b = state.data.bookings[Number(button.getAttribute('data-i'))];
+    if (!b) return;
+    var kind = button.getAttribute('data-act');
+    Quick.tap(kind, b, {
+      label: kind === 'attend' ? 'تم تسجيل حضور ' + (b.client || 'الجلسة') : 'تم تسجيل ' + egp(b.amount) + ' مدفوعة',
+      apply: function (patch) {
+        for (var k in patch) { if (Object.prototype.hasOwnProperty.call(patch, k)) b[k] = patch[k]; }
+        render();
+      },
+      failed: function (code) { say(errText(code)); },
+      undone: function () { say('رجعت زي ما كانت.'); }
+    }).catch(function () { /* the row is already back and the reason is on screen */ });
+  }
+
   function load(date) {
     el('list').innerHTML = '<div class="loading">بنجيب حجوزات اليوم…</div>';
     // A request that never answers must not leave the page looking like it is still loading: say so instead.
@@ -71,6 +116,7 @@
       settled = true; clearTimeout(timer);
       state.date = d.date || date;
       state.data = d;
+      applyWho(d.me);
       render();
     }).catch(function (e) {
       settled = true; clearTimeout(timer);
@@ -106,6 +152,7 @@
           (b.patientCode ? '<span class="tnum pcode">' + esc(b.patientCode) + '</span>' : '') + '</div>' +
         '<div style="text-align:end"><span class="chip ' + (STATUS_CLASS[b.status] || 'st') + '">' + esc(STATUS_AR[b.status] || b.status) + '</span>' +
         '<div class="amt tnum" style="margin-top:4px">' + esc(egp(b.amount)) + paid + '</div></div>' +
+        '<div class="acts">' + window.Quick.strip(b, i) + '</div>' +
         '</div>';
     }).join('');
   }
@@ -286,9 +333,10 @@
       done = Data.addBooking(payload);
     }
     el('save').disabled = true;
-    done.then(function () {
+    done.then(function (r) {
       el('save').disabled = false;
       closeSheet();
+      if (r && r.booking) { patchDay(r.booking); return; }
       return load(state.date);
     }).catch(function (e) {
       el('save').disabled = false;
@@ -327,9 +375,10 @@
     el('unpay').addEventListener('click', function () {
       if (!state.editing) return;
       el('unpay').disabled = true;
-      Data.unpayBooking({ bookingId: state.editing.bookingId }).then(function () {
+      Data.unpayBooking({ bookingId: state.editing.bookingId }).then(function (r) {
         el('unpay').disabled = false;
         closeSheet();
+        if (r && r.booking) { patchDay(r.booking); return; }
         return load(state.date);
       }).catch(function (e) {
         el('unpay').disabled = false;
@@ -337,29 +386,20 @@
       });
     });
     el('list').addEventListener('click', function (ev) {
+      var act = ev.target.closest ? ev.target.closest('.act') : null;
+      if (act) { quickAct(act); return; }
       var row = ev.target.closest ? ev.target.closest('.row') : null;
       if (!row || !state.data) return;
       var b = state.data.bookings[Number(row.getAttribute('data-i'))];
       if (b) openSheet(b);
     });
 
-    Data.me().then(function (who) {
-      state.admin = who.role === 'ADMIN';
-      state.today = new Date().toLocaleDateString('en-CA');
-      el('meName').textContent = (who && String(who.name || '').trim()) || (who.email ? String(who.email).split('@')[0] : 'ميعاد');
-      el('meRole').textContent = state.admin ? 'مدير المركز' : 'موظف';
-      if (window.Data.showAdminTabs) Data.showAdminTabs(state.admin);
-      if (Data.isDemo()) {
-        el('demoChip').className = 'chip amber';
-        state.today = '2026-12-26';
-        el('meName').textContent = 'ياسمين';
-        el('meRole').textContent = 'مدير المركز';
-      }
-      return load(state.today);
-    }).catch(function (e) {
-      if (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN') { Data.signOut(); location.replace(window.CONFIG.SIGNIN_PAGE); return; }
-      el('list').innerHTML = '<div class="empty"><b>' + esc(errText(e.code)) + '</b></div>';
-    });
+    state.today = new Date().toLocaleDateString('en-CA');
+    if (Data.isDemo()) {
+      el('demoChip').className = 'chip amber';
+      state.today = '2026-12-26';
+    }
+    load(state.today);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
