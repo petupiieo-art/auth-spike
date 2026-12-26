@@ -32,11 +32,11 @@ var STORE_TZ = 'Africa/Cairo';
 var STORE_PROP_DB = 'MEEAD_DB_ID';
 var STORE_STATUSES = ['SCHEDULED', 'COMPLETED', 'CANCELLED', 'NOSHOW'];
 var STORE_NEXT_LIMIT = 5;
+var STORE_BOOKING_HEADERS = ['BookingID', 'Date', 'Time', 'DurationMin', 'RoomID', 'EmployeeID', 'ClientName',
+                             'Status', 'Amount', 'Paid', 'Method', 'Notes'];
 var STORE_TABS = {
-  staff:    ['Staff',    ['EmployeeID', 'Name', 'RoomID', 'EmployeeSharePct', 'Status']],
+  staff:    ['Staff',    ['EmployeeID', 'Name', 'RoomID', 'EmployeeSharePct', 'Status', 'BookingsTab']],
   rooms:    ['Rooms',    ['RoomID', 'Name', 'OpenFrom', 'OpenTo']],
-  bookings: ['Bookings', ['BookingID', 'Date', 'Time', 'DurationMin', 'RoomID', 'EmployeeID', 'ClientName',
-                          'Status', 'Amount', 'Paid', 'Method', 'Notes']],
   payments: ['Payments', ['PaymentID', 'Date', 'BookingID', 'Amount', 'Method', 'EmployeeID', 'EmployeeShare',
                           'AdminShare', 'RecordedAt']]
 };
@@ -47,7 +47,7 @@ var STORE_WEEKDAYS_AR = { 1: 'الاثنين', 2: 'الثلاثاء', 3: 'الأ
 function storeDashboard_(user) {
   var now = storeNow_();
   var staff = storeRows_('staff'), rooms = storeRows_('rooms');
-  var bookings = storeRows_('bookings'), payments = storeRows_('payments');
+  var bookings = storeBookingRows_(staff), payments = storeRows_('payments');
   var isAdmin = user.role === 'ADMIN';
   var me = storeStaff_(staff, user.employeeId);
   var myRoom = me ? storeRoom_(rooms, me.RoomID) : null;
@@ -155,6 +155,91 @@ function storeSheet_(name) {
   var sh = ss ? ss.getSheetByName(name) : null;
   if (!sh) throw fail_('STORE_NOT_READY');
   return sh;
+}
+
+/* ---------- one session tab per employee ---------- */
+
+// Each employee's sessions live in their own tab. The tab name is data, kept in Staff.BookingsTab, so renaming a tab
+// is a one-cell edit and a missing tab is a loud STORE_NOT_READY instead of a person's rows quietly leaving every
+// total. Two employees may never share a tab: the tab is what says whose row it is.
+function storeBookingTabs_(staff) {
+  var tabs = [], seen = {};
+  staff.forEach(function (s) {
+    var id = String(s.EmployeeID || '').trim();
+    if (!id) return;
+    var tab = String(s.BookingsTab || '').trim();
+    if (!tab) throw fail_('STORE_NOT_READY');
+    if (seen[tab]) throw fail_('STORE_NOT_READY');
+    seen[tab] = true;
+    tabs.push({ employeeId: id, tab: tab });
+  });
+  if (!tabs.length) throw fail_('STORE_NOT_READY');
+  return tabs;
+}
+
+// Any tab as objects keyed by header name, with its row number kept for a later update.
+function storeTabRows_(tab, headers) {
+  var sh = storeSheet_(tab);
+  var values = sh.getDataRange().getValues();
+  if (!values || !values.length) throw fail_('STORE_NOT_READY');
+  var head = values[0].map(function (x) { return String(x).trim(); });
+  var at = {};
+  for (var i = 0; i < headers.length; i++) {
+    at[headers[i]] = head.indexOf(headers[i]);
+    if (at[headers[i]] === -1) throw fail_('STORE_NOT_READY');
+  }
+  var out = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r], rec = {}, blank = true;
+    for (var c = 0; c < headers.length; c++) {
+      var v = row[at[headers[c]]];
+      rec[headers[c]] = (v === undefined || v === null) ? '' : v;
+      if (String(rec[headers[c]]).trim() !== '') blank = false;
+    }
+    if (!blank) { rec._row = r + 1; out.push(rec); }
+  }
+  return out;
+}
+
+// Every employee's sessions, merged, each row tagged with the employee whose tab it came from.
+function storeBookingRows_(staff) {
+  var out = [];
+  storeBookingTabs_(staff).forEach(function (t) {
+    storeTabRows_(t.tab, STORE_BOOKING_HEADERS).forEach(function (b) {
+      b.EmployeeID = t.employeeId;
+      b._tab = t.tab;
+      out.push(b);
+    });
+  });
+  return out;
+}
+
+function storeBookingTabFor_(staff, employeeId) {
+  var id = String(employeeId || '').trim();
+  var hit = storeBookingTabs_(staff).filter(function (t) { return t.employeeId === id; })[0];
+  if (!hit) throw fail_('STORE_NOT_READY');
+  return hit.tab;
+}
+
+function storeBookingAppend_(tab, obj) {
+  var sh = storeSheet_(tab);
+  var width = sh.getLastColumn();
+  var head = sh.getRange(1, 1, 1, width).getValues()[0].map(function (x) { return String(x).trim(); });
+  var row = head.map(function (h) {
+    return storeAsText_(h, Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : '');
+  });
+  sh.getRange(sh.getLastRow() + 1, 1, 1, width).setValues([row]);
+}
+
+function storeBookingUpdate_(tab, rowIndex, obj) {
+  var sh = storeSheet_(tab);
+  var width = sh.getLastColumn();
+  var head = sh.getRange(1, 1, 1, width).getValues()[0].map(function (x) { return String(x).trim(); });
+  var current = sh.getRange(rowIndex, 1, 1, width).getValues()[0];
+  head.forEach(function (h, i) {
+    if (Object.prototype.hasOwnProperty.call(obj, h)) current[i] = storeAsText_(h, obj[h]);
+  });
+  sh.getRange(rowIndex, 1, 1, width).setValues([current]);
 }
 
 /* ---------- small readers: one place for the awkward shapes a sheet returns ---------- */
@@ -279,7 +364,7 @@ function storeBookings_(user, dateIso) {
     prev.Amount = Math.round((prev.Amount + storeMoney_(p.Amount)) * 100) / 100;
     if (date >= prev._last) { prev.Date = p.Date; prev._last = date; prev.PaymentID = p.PaymentID; }
   });
-  var list = storeRows_('bookings')
+  var list = storeBookingRows_(staff)
     .filter(function (b) { return storeIso_(b.Date) === date && storeInScope_(user, b); })
     // A session with a time comes first, in time order; the imported ones with no time follow, so a day reads in the
     // order it happened instead of starting with everything the sheet never timed.
@@ -313,10 +398,11 @@ function storeAddBooking_(user, payload) {
   try { lock.waitLock(10000); } catch (x) { throw fail_('BUSY'); }
   try {
     var rooms = storeRows_('rooms');
-    var rows = storeRows_('bookings');
+    var staff = storeRows_('staff');
+    var rows = storeBookingRows_(staff);
     var input = storeBookingInput_(user, payload, rooms, rows, null);
     var id = storeNextBookingId_(rows);
-    storeAppend_('bookings', {
+    storeBookingAppend_(storeBookingTabFor_(staff, input.employeeId), {
       BookingID: id, Date: input.date, Time: input.time, DurationMin: input.durationMin,
       RoomID: input.roomId, EmployeeID: input.employeeId, ClientName: input.clientName,
       Status: 'SCHEDULED', Amount: input.amount, Paid: 'FALSE', Method: '', Notes: ''
@@ -332,13 +418,14 @@ function storeUpdateBooking_(user, payload) {
   try { lock.waitLock(10000); } catch (x) { throw fail_('BUSY'); }
   try {
     var rooms = storeRows_('rooms');
-    var rows = storeRows_('bookings');
+    var staff = storeRows_('staff');
+    var rows = storeBookingRows_(staff);
     var id = String(payload.bookingId || '').trim();
     var row = rows.filter(function (b) { return String(b.BookingID).trim() === id && storeInScope_(user, b); })[0];
     if (!row) throw fail_('NOT_FOUND');           // someone else's booking looks exactly like a missing one
     var input = storeBookingInput_(user, payload, rooms, rows, row);
     var wasPaid = storeBool_(row.Paid);
-    storeUpdate_('bookings', row._row, {
+    storeBookingUpdate_(row._tab, row._row, {
       Date: input.date, Time: input.time, DurationMin: input.durationMin, RoomID: input.roomId,
       EmployeeID: input.employeeId, ClientName: input.clientName, Status: input.status,
       Amount: input.amount, Paid: input.paid ? 'TRUE' : 'FALSE', Method: input.method
@@ -479,7 +566,7 @@ function storePaymentId_(rows) {
 function storeSettleBooking_(user, booking, opts) {
   opts = opts || {};
   var rooms = storeRows_('rooms'), staff = storeRows_('staff');
-  var rows = storeRows_('bookings'), payments = storeRows_('payments');
+  var rows = storeBookingRows_(staff), payments = storeRows_('payments');
   var id = String(booking.bookingId || booking.BookingID || '').trim();
   var row = rows.filter(function (b) { return String(b.BookingID).trim() === id && storeInScope_(user, b); })[0];
   if (!row) throw fail_('NOT_FOUND');
@@ -506,7 +593,7 @@ function storeSettleBooking_(user, booking, opts) {
     payload.PaymentID = paymentId;
     storeAppend_('payments', payload);
   }
-  storeUpdate_('bookings', row._row, { Paid: 'TRUE', Method: method });
+  storeBookingUpdate_(row._tab, row._row, { Paid: 'TRUE', Method: method });
   return {
     paymentId: paymentId, bookingId: id, amount: split.total, method: method, date: date,
     employeeShare: split.employee, adminShare: split.admin, sharePct: split.pct
@@ -516,21 +603,22 @@ function storeSettleBooking_(user, booking, opts) {
 // Undo the money without touching the session: its payment rows go, the session stays exactly as it is except for
 // the paid flag, which follows the money.
 function storeUnsettleBooking_(user, bookingId) {
-  var rows = storeRows_('bookings'), payments = storeRows_('payments');
+  var staff = storeRows_('staff');
+  var rows = storeBookingRows_(staff), payments = storeRows_('payments');
   var id = String(bookingId || '').trim();
   var row = rows.filter(function (b) { return String(b.BookingID).trim() === id && storeInScope_(user, b); })[0];
   if (!row) throw fail_('NOT_FOUND');
   var mine = payments.filter(function (p) { return String(p.BookingID).trim() === id; });
   mine.forEach(function (p) { storeRemoveRow_('payments', p._row); });
-  storeUpdate_('bookings', row._row, { Paid: 'FALSE', Method: '' });
+  storeBookingUpdate_(row._tab, row._row, { Paid: 'FALSE', Method: '' });
   return { bookingId: id, removed: mine.length };
 }
 
 // One-time: a payment row for every session already marked paid that has none. Safe to run twice: a session that
 // already has a payment is skipped. The date is the session's own date, so history lands where it happened.
 function storeBackfillPayments_(user) {
-  var rows = storeRows_('bookings'), payments = storeRows_('payments');
   var staff = storeRows_('staff'), rooms = storeRows_('rooms');
+  var rows = storeBookingRows_(staff), payments = storeRows_('payments');
   var have = {};
   payments.forEach(function (p) { have[String(p.BookingID).trim()] = true; });
   var created = 0, skipped = 0, noAmount = 0, total = 0, employeeTotal = 0;
