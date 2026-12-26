@@ -35,7 +35,7 @@ window.Data = (function () {
     scope: 'ADMIN',
     today: '2026-12-26',
     weekday: 'السبت',
-    weekStart: '2026-12-19',
+    weekStart: '2026-12-26',
     me: { name: 'ياسمين', room: 'غرفة 2', sharePct: 70 },
     todayStats: { sessions: 13, booked: 11, completed: 2, cancelled: 0, noshow: 0, capacity: 36, open: 23 },
     money: { today: 4850, week: 27900, todayPayments: 9, weekPayments: 48 },
@@ -59,12 +59,25 @@ window.Data = (function () {
       { bookingId: 'BK-1', date: '2026-12-26', time: '16:30', durationMin: 60, roomId: 'R2', room: 'غرفة 2', employeeId: 'EMP-A', client: 'منة الله سامي', status: 'SCHEDULED', amount: 250, paid: true, method: 'CASH' },
       { bookingId: 'BK-2', date: '2026-12-26', time: '17:15', durationMin: 60, roomId: 'R1', room: 'غرفة 1', employeeId: 'EMP-A', client: 'يوسف إبراهيم', status: 'SCHEDULED', amount: 250, paid: false, method: '' },
       { bookingId: 'BK-3', date: '2026-12-26', time: '18:00', durationMin: 60, roomId: 'R3', room: 'غرفة 3', employeeId: 'EMP-B', client: 'سلمى عبد الرحمن', status: 'COMPLETED', amount: 400, paid: true, method: 'WALLET' },
-      { bookingId: 'BK-4', date: '2026-12-26', time: '19:30', durationMin: 60, roomId: 'R2', room: 'غرفة 2', employeeId: 'EMP-A', client: 'أميرة فتحي', status: 'CANCELLED', amount: 250, paid: false, method: '' }
+      { bookingId: 'BK-4', date: '2026-12-26', time: '19:30', durationMin: 60, roomId: 'R2', room: 'غرفة 2', employeeId: 'EMP-A', client: 'أميرة فتحي', status: 'CANCELLED', amount: 250, paid: false, method: '' },
+      // A session imported from the clinic sheet, which has no time on it: the day list has to say so plainly.
+      { bookingId: 'BK-5', date: '2026-12-26', time: '', durationMin: 60, roomId: 'R1', room: 'غرفة 1', employeeId: 'EMP-A', client: 'هدى مصطفى', status: 'COMPLETED', amount: 500, paid: true, method: '' }
     ]
   };
 
+  // Arabic counts a noun differently at one, two, three to ten, and eleven and up. "1 حجوزات" is the kind of thing that
+  // makes a screen look careless, so the count and the word are chosen together in one place.
+  function counted(n, forms) {
+    var v = Number(n) || 0;
+    if (v === 1) return forms[0];
+    if (v === 2) return forms[1];
+    if (v >= 3 && v <= 10) return v.toLocaleString('en-US') + ' ' + forms[2];
+    return v.toLocaleString('en-US') + ' ' + forms[3];
+  }
+
   return {
     isDemo: isDemo,
+    counted: counted,
     hasToken: function () { return !!token(); },
     // The token is kept only after the backend has accepted it, so a rejected account never looks signed in.
     signIn: function (idToken) { setToken(idToken); return call('whoami', {}); },
@@ -72,7 +85,9 @@ window.Data = (function () {
     me: function () { return isDemo() ? Promise.resolve({ role: DEMO.scope }) : call('whoami', {}); },
     dashboard: function () { return isDemo() ? Promise.resolve(DEMO) : call('dashboard', {}); },
     bookings: function (date) { return isDemo() ? Promise.resolve(DEMO_BOOKINGS) : call('bookings', { date: date || '' }); },
-    addBooking: function (p) { return call('addBooking', p || {}); },
-    updateBooking: function (p) { return call('updateBooking', p || {}); }
+    // In demo mode nothing leaves the page: a save closes the sheet and redraws the sample day, so the form can be
+    // tried before the centre has a backend to write to.
+    addBooking: function (p) { return isDemo() ? Promise.resolve({ bookingId: 'BK-DEMO' }) : call('addBooking', p || {}); },
+    updateBooking: function (p) { return isDemo() ? Promise.resolve({ bookingId: (p && p.bookingId) || 'BK-DEMO' }) : call('updateBooking', p || {}); }
   };
 })();
