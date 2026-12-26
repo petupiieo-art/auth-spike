@@ -146,7 +146,7 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = 'e89a9b7f0c9fac50353e987720e2f97c0e124f7261333861d9df8c28c4fb1969';
+const EXPECTED_SHA = '8c2e99554bcaedb3c8afac31447d2e630eaa37f8b19f7a7657c569f13909b617';
 const EXPECTED_VERSION = 'auth-spike-r12';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
@@ -674,10 +674,15 @@ for (const bad of [{ clientName: '' }, { time: 'noon' }, { roomId: 'R9' }, { amo
 }
 t('the day list is the scope: the employee sees only their own rows, in time order', () => {
   const r = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-emp');
-  return r.ok && r.data.every(b => b.employeeId === 'EMP-A') && r.data.map(b => b.time).join() === '11:00,12:00,23:30'
-    && r.data[0].room === 'غرفة 1' && r.data[0].status === 'COMPLETED';
+  return r.ok && r.data.bookings.every(b => b.employeeId === 'EMP-A') && r.data.bookings.map(b => b.time).join() === '11:00,12:00,23:30'
+    && r.data.bookings[0].room === 'غرفة 1' && r.data.bookings[0].status === 'COMPLETED';
 });
-t('the admin sees the whole day', () => call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data.length === 5);
+t('the admin sees the whole day', () => call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data.bookings.length === 5);
+t('the day comes with the rooms and the people the form may use, and an employee only ever gets themselves', () => {
+  const a = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data;
+  const m = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-emp').data;
+  return a.rooms.length === 2 && a.staff.length === 2 && m.staff.length === 1 && m.staff[0].employeeId === 'EMP-A';
+});
 t('an edit sets the status and the money flags on the row', () => {
   const e = bookEnv();
   const r = call(e, 'updateBooking', { bookingId: 'B2', status: 'COMPLETED', paid: true, method: 'CASH' }, 'tok-emp');

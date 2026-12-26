@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/app.css?v=13">
 </head>
 <body class="page-app">
 <header class="topbar">
@@ -61,8 +61,19 @@
   <p class="foot" id="foot"></p>
 </main>
 
-<script src="assets/config.js"></script>
-<script src="assets/data.js"></script>
-<script src="assets/dashboard.js"></script>
+<nav class="tabbar">
+  <a href="dashboard.html" class="on">
+    <svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"></path><path d="M5 9.5V21h14V9.5"></path></svg>
+    النهارده
+  </a>
+  <a href="bookings.html">
+    <svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16" rx="4"></rect><path d="M3 9.5h18M8 3v3M16 3v3"></path></svg>
+    الحجوزات
+  </a>
+</nav>
+
+<script src="assets/config.js?v=13"></script>
+<script src="assets/data.js?v=13"></script>
+<script src="assets/dashboard.js?v=13"></script>
 </body>
 </html>

@@ -263,10 +263,19 @@ function storeNameFromEmail_(email) {
 function storeBookings_(user, dateIso) {
   var date = storeIso_(dateIso) || storeNow_().iso;
   var rooms = storeRows_('rooms');
-  return storeRows_('bookings')
+  var staff = storeRows_('staff');
+  var list = storeRows_('bookings')
     .filter(function (b) { return storeIso_(b.Date) === date && storeInScope_(user, b); })
     .sort(function (a, b) { return storeHhmm_(a.Time) < storeHhmm_(b.Time) ? -1 : storeHhmm_(a.Time) > storeHhmm_(b.Time) ? 1 : 0; })
     .map(function (b) { return storeBookingOut_(b, rooms); });
+  // The form needs the rooms and the people it may book for; an employee only ever gets themselves.
+  return {
+    date: date,
+    bookings: list,
+    rooms: rooms.map(function (r) { return { roomId: String(r.RoomID).trim(), name: String(r.Name).trim() }; }),
+    staff: staff.filter(function (s) { return storeInScope_(user, s); })
+      .map(function (s) { return { employeeId: String(s.EmployeeID).trim(), name: String(s.Name).trim() }; })
+  };
 }
 
 function storeAddBooking_(user, payload) {
