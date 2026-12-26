@@ -119,15 +119,32 @@
     var out = el('signOut');
     if (out) out.addEventListener('click', function () { Data.signOut(); location.replace(window.CONFIG.SIGNIN_PAGE); });
 
+    // A failure has to be visible. Before this, an error in the page left the shell on screen with no numbers and
+    // no explanation, which reads exactly like a page still loading.
+    window.addEventListener('error', function (ev) {
+      fail('حصل خطأ في الصفحة.', String((ev && ev.message) || ''));
+    });
+
     if (!window.Data.isDemo() && !Data.hasToken()) { location.replace(window.CONFIG.SIGNIN_PAGE); return; }
 
-    Data.dashboard().then(render).catch(function (e) {
-      if (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN') {
+    var list = el('nextList');
+    if (list) list.innerHTML = '<div class="loading">بنجيب بيانات النهارده…</div>';
+    var settled = false;
+    var timer = setTimeout(function () {
+      if (!settled) fail('السيرفر بياخد وقت أطول من المعتاد.', 'جرّب تحديث الصفحة بعد شوية.');
+    }, 25000);
+
+    Data.dashboard().then(function (d) {
+      settled = true; clearTimeout(timer);
+      render(d);
+    }).catch(function (e) {
+      settled = true; clearTimeout(timer);
+      if (e && (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN')) {
         Data.signOut();
         location.replace(window.CONFIG.SIGNIN_PAGE);
         return;
       }
-      var msg = errorText(e.code);
+      var msg = errorText(e && e.code);
       fail(msg[0], msg[1]);
     });
   }
