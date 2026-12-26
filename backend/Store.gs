@@ -142,7 +142,7 @@ function storeRows_(key) {
       rec[def[1][c]] = (v === undefined || v === null) ? '' : v;
       if (String(rec[def[1][c]]).trim() !== '') blank = false;
     }
-    if (!blank) out.push(rec);
+    if (!blank) { rec._row = r + 1; out.push(rec); }
   }
   return out;
 }
@@ -255,4 +255,151 @@ function storeBool_(v) {
 
 function storeNameFromEmail_(email) {
   return String(email || '').split('@')[0];
+}
+
+/* ---------- bookings: the working screen (add, edit, today's list) ---------- */
+
+// Every write takes the lock, because two people can press save at the same second on a phone.
+function storeBookings_(user, dateIso) {
+  var date = storeIso_(dateIso) || storeNow_().iso;
+  var rooms = storeRows_('rooms');
+  return storeRows_('bookings')
+    .filter(function (b) { return storeIso_(b.Date) === date && storeInScope_(user, b); })
+    .sort(function (a, b) { return storeHhmm_(a.Time) < storeHhmm_(b.Time) ? -1 : storeHhmm_(a.Time) > storeHhmm_(b.Time) ? 1 : 0; })
+    .map(function (b) { return storeBookingOut_(b, rooms); });
+}
+
+function storeAddBooking_(user, payload) {
+  var lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (x) { throw fail_('BUSY'); }
+  try {
+    var rooms = storeRows_('rooms');
+    var rows = storeRows_('bookings');
+    var input = storeBookingInput_(user, payload, rooms, rows, null);
+    var id = storeNextBookingId_(rows);
+    storeAppend_('bookings', {
+      BookingID: id, Date: input.date, Time: input.time, DurationMin: input.durationMin,
+      RoomID: input.roomId, EmployeeID: input.employeeId, ClientName: input.clientName,
+      Status: 'SCHEDULED', Amount: input.amount, Paid: 'FALSE', Method: '', Notes: ''
+    });
+    return { bookingId: id };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function storeUpdateBooking_(user, payload) {
+  var lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (x) { throw fail_('BUSY'); }
+  try {
+    var rooms = storeRows_('rooms');
+    var rows = storeRows_('bookings');
+    var id = String(payload.bookingId || '').trim();
+    var row = rows.filter(function (b) { return String(b.BookingID).trim() === id && storeInScope_(user, b); })[0];
+    if (!row) throw fail_('NOT_FOUND');           // someone else's booking looks exactly like a missing one
+    var input = storeBookingInput_(user, payload, rooms, rows, row);
+    storeUpdate_('bookings', row._row, {
+      Date: input.date, Time: input.time, DurationMin: input.durationMin, RoomID: input.roomId,
+      EmployeeID: input.employeeId, ClientName: input.clientName, Status: input.status,
+      Amount: input.amount, Paid: input.paid ? 'TRUE' : 'FALSE', Method: input.method
+    });
+    return { bookingId: id };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// One place for what a booking may be. An employee can never write onto another employee's row, whatever the
+// payload says: the employee id comes from the session, not from the browser.
+function storeBookingInput_(user, payload, rooms, rows, existing) {
+  var isAdmin = user.role === 'ADMIN';
+  var base = existing || {};
+  var pick = function (key, fallback) {
+    return Object.prototype.hasOwnProperty.call(payload, key) ? payload[key] : fallback;
+  };
+  var date = storeIso_(pick('date', base.Date));
+  if (!date) throw fail_('BAD_BOOKING');
+  var time = storeHhmm_(pick('time', base.Time));
+  if (!time) throw fail_('BAD_BOOKING');
+  var clientName = String(pick('clientName', base.ClientName) || '').trim();
+  if (!clientName) throw fail_('BAD_BOOKING');
+  var roomId = String(pick('roomId', base.RoomID) || '').trim();
+  if (!storeRoom_(rooms, roomId)) throw fail_('BAD_BOOKING');
+  var employeeId = isAdmin ? String(pick('employeeId', base.EmployeeID) || '').trim() : String(user.employeeId || '');
+  if (isAdmin && !employeeId) throw fail_('BAD_BOOKING');
+  var amount = storeMoney_(pick('amount', base.Amount));
+  if (amount < 0) throw fail_('BAD_BOOKING');
+  var duration = Number(pick('durationMin', base.DurationMin)) || 60;
+  if (!(duration >= 15 && duration <= 480)) throw fail_('BAD_BOOKING');
+  var status = existing ? storeStatus_(pick('status', base.Status)) : 'SCHEDULED';
+  if (existing && !status) throw fail_('BAD_BOOKING');
+
+  // No two live bookings in one room, and none doubled up on one person, at the same minute.
+  var self = String(base.BookingID || '').trim();
+  var clash = rows.filter(function (b) {
+    if (String(b.BookingID).trim() === self) return false;
+    var s = storeStatus_(b.Status);
+    if (s === 'CANCELLED' || s === 'NOSHOW') return false;
+    if (storeIso_(b.Date) !== date || storeHhmm_(b.Time) !== time) return false;
+    return String(b.RoomID).trim() === roomId || String(b.EmployeeID).trim() === employeeId;
+  });
+  if (clash.length) throw fail_('BOOKING_CLASH');
+
+  return {
+    date: date, time: time, durationMin: duration, roomId: roomId, employeeId: employeeId,
+    clientName: clientName, amount: amount, status: status,
+    paid: storeBool_(pick('paid', base.Paid)), method: String(pick('method', base.Method) || '').trim()
+  };
+}
+
+function storeBookingOut_(b, rooms) {
+  var room = storeRoom_(rooms, b.RoomID);
+  return {
+    bookingId: String(b.BookingID).trim(),
+    date: storeIso_(b.Date),
+    time: storeHhmm_(b.Time),
+    durationMin: Number(b.DurationMin) || 60,
+    roomId: String(b.RoomID).trim(),
+    room: room ? String(room.Name).trim() : '',
+    employeeId: String(b.EmployeeID).trim(),
+    client: String(b.ClientName).trim(),
+    status: storeStatus_(b.Status),
+    amount: storeMoney_(b.Amount),
+    paid: storeBool_(b.Paid),
+    method: String(b.Method || '').trim()
+  };
+}
+
+function storeInScope_(user, row) {
+  if (user.role === 'ADMIN') return true;
+  return !!user.employeeId && String(row.EmployeeID).trim() === user.employeeId;
+}
+
+// Readable, sortable, and never reused: BK-20261226-4F2A.
+function storeNextBookingId_(rows) {
+  var day = storeNow_().iso.replace(/-/g, '');
+  var taken = {};
+  rows.forEach(function (b) { taken[String(b.BookingID).trim()] = true; });
+  for (var i = 0; i < 50; i++) {
+    var id = 'BK-' + day + '-' + Utilities.getUuid().replace(/-/g, '').slice(0, 4).toUpperCase();
+    if (!taken[id]) return id;
+  }
+  throw fail_('BUSY');
+}
+
+function storeAppend_(key, obj) {
+  var def = STORE_TABS[key], sh = storeSheet_(def[0]);
+  var width = sh.getLastColumn();
+  var header = sh.getRange(1, 1, 1, width).getValues()[0].map(function (x) { return String(x).trim(); });
+  var row = header.map(function (h) { return Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : ''; });
+  sh.getRange(sh.getLastRow() + 1, 1, 1, width).setValues([row]);
+}
+
+function storeUpdate_(key, rowIndex, obj) {
+  var def = STORE_TABS[key], sh = storeSheet_(def[0]);
+  var width = sh.getLastColumn();
+  var header = sh.getRange(1, 1, 1, width).getValues()[0].map(function (x) { return String(x).trim(); });
+  var current = sh.getRange(rowIndex, 1, 1, width).getValues()[0];
+  header.forEach(function (h, i) { if (Object.prototype.hasOwnProperty.call(obj, h)) current[i] = obj[h]; });
+  sh.getRange(rowIndex, 1, 1, width).setValues([current]);
 }

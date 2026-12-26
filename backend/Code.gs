@@ -50,7 +50,7 @@
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r11';
+var CODE_VERSION = 'auth-spike-r12';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -67,6 +67,9 @@ var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet ed
 var POLICY = {
   whoami:     ['ADMIN', 'EMPLOYEE'],
   dashboard:  ['ADMIN', 'EMPLOYEE'],
+  bookings:   ['ADMIN', 'EMPLOYEE'],
+  addBooking: ['ADMIN', 'EMPLOYEE'],
+  updateBooking: ['ADMIN', 'EMPLOYEE'],
   myClients:  ['EMPLOYEE'],
   getClient:  ['ADMIN', 'EMPLOYEE'],
   allClients: ['ADMIN']
@@ -443,6 +446,15 @@ function route_(action, payload, user) {
 
     case 'dashboard': // the product screens: every number comes from Store.gs
       return storeDashboard_(user);
+
+    case 'bookings':
+      return storeBookings_(user, payload.date);
+
+    case 'addBooking':
+      return storeAddBooking_(user, payload);
+
+    case 'updateBooking':
+      return storeUpdateBooking_(user, payload);
 
     default:
       throw fail_('UNKNOWN_ACTION');

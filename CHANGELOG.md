@@ -1,5 +1,24 @@
 # Auth prototype change log
 
+## Bookings: add, edit and the day list (Revision 12)
+
+**Three actions on the same module, and one rule for every write: the employee id comes from the session.**
+
+- `bookings` returns one day for the scope (default today), in time order. `addBooking` appends a row;
+  `updateBooking` changes only the fields it is given. All three are in `POLICY` for both roles.
+- **No double booking.** Two live bookings cannot share a room at the same minute, and one person cannot be in two
+  rooms at once. A cancelled or no-show row does not block the slot. The check runs on the same locked pass that
+  writes, so two phones saving at once cannot both win.
+- **Input is checked, not assumed.** Date, time, room, client, amount, duration and status are validated in one
+  place; a bad value answers `BAD_BOOKING`, a taken slot `BOOKING_CLASH`, another employee's row `NOT_FOUND` (it
+  looks exactly like a missing one). An employee's own id is never taken from the browser.
+- **Booking ids** are `BK-YYYYMMDD-XXXX`, checked against the ids already in the sheet so one is never reused.
+- **Tests.** 271 checks in 15 groups. Group 15 is new: 21 checks covering the forced employee id, an admin booking
+  for someone else, a room clash, a person clash, a cancelled row not blocking, each invalid field, the day list and
+  its order, an edit landing on the row, an edit refused for another employee's booking, and no store.
+- **Not deployed yet.** The test deployment still serves Revision 11; the bookings actions go out with the screen.
+
+
 ## Phase 2 starts: the first two screens, and one module for the data (Revision 11)
 
 **One new action, `dashboard`, and one new file that owns every read and write of application data.**

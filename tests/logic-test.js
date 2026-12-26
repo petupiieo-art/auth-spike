@@ -72,8 +72,19 @@ function makeCtx(sheetsInit, props, opts) {
     setDataValidation() { return this; }, setNote() { return this; }, setValue() { return this; }
   });
   const newSheet = name => ({ clear() {}, getRange: () => rangeObj(name) });
-  const sheetFromRows = rows => ({ getDataRange: () => ({ getValues: () => rows.map(r => r.slice()) }),
-    getRange: (r, c) => ({ setNumberFormat() { return this; }, setValue(v) { rows[r-1][c-1] = v; } }) });
+  const sheetFromRows = rows => ({
+    getDataRange: () => ({ getValues: () => rows.map(r => r.slice()) }),
+    getLastRow: () => rows.length,
+    getLastColumn: () => rows.reduce((n, r) => Math.max(n, r.length), 0),
+    getRange: (r, c, nr, nc) => ({
+      setNumberFormat() { return this; },
+      setValue(v) { rows[r-1][c-1] = v; return this; },
+      getValues() { const out = []; for (let i = 0; i < (nr || 1); i++) { const row = rows[r-1+i] || []; const line = [];
+        for (let j = 0; j < (nc || 1); j++) line.push(row[c-1+j] === undefined ? '' : row[c-1+j]); out.push(line); } return out; },
+      setValues(v) { for (let i = 0; i < v.length; i++) { const ri = r-1+i; if (!rows[ri]) rows[ri] = [];
+        for (let j = 0; j < v[i].length; j++) rows[ri][c-1+j] = v[i][j]; } return this; }
+    })
+  });
   const wrapped = {};
   Object.keys(sheets).forEach(n => { wrapped[n] = sheetFromRows(sheets[n]); });
   const storeWrapped = {};
@@ -113,7 +124,8 @@ function makeCtx(sheetsInit, props, opts) {
       },
       computeDigest: (a, s) => Array.from(crypto.createHash('sha256').update(s).digest()).map(b => b > 127 ? b - 256 : b),
       base64Decode: s => Array.from(Buffer.from(String(s), 'base64')).map(b => b > 127 ? b - 256 : b),
-      newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes.map(b => b & 0xff)).toString('utf8') }) },
+      newBlob: bytes => ({ getDataAsString: () => Buffer.from(bytes.map(b => b & 0xff)).toString('utf8') }),
+      getUuid: () => crypto.randomUUID() },
     ContentService: { MimeType: { JSON: 1 }, createTextOutput: s => ({ text: s, setMimeType() { return this; } }) },
     Session: { getActiveUser: () => ({ getEmail: () => '' }) }
   });
@@ -134,8 +146,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '701047bd9d1f2c2ca381bef15ad38d10bc66259e86cfc053ec87e997f74b8c50';
-const EXPECTED_VERSION = 'auth-spike-r11';
+const EXPECTED_SHA = 'e89a9b7f0c9fac50353e987720e2f97c0e124f7261333861d9df8c28c4fb1969';
+const EXPECTED_VERSION = 'auth-spike-r12';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -619,6 +631,76 @@ t('a blank row in the middle of a tab is ignored', () => {
 t('Code.gs itself never opens a spreadsheet for product data (Store.gs owns it)', () => {
   const code = fs.readFileSync(CODE_PATH, 'utf8');
   return code.indexOf('openById') === -1 && code.indexOf('storeDashboard_') !== -1; });
+
+G('15 Bookings: add, edit, and the day list, all through Store.gs');
+const bookEnv = (o) => {
+  o = o || {};
+  const store = o.store || { Staff: STAFF(), Rooms: ROOMS(), Bookings: BOOKINGS(), Payments: PAYMENTS() };
+  const e = dashEnv({ store: store });
+  e.store = store;
+  return e;
+};
+const lastBooking = (e) => e.store.Bookings[e.store.Bookings.length - 1];
+const bookCol = (name) => BOOK_HEAD.indexOf(name);
+t('an employee adds a booking and it lands on their own row, whatever the payload says', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-emp');
+  const row = lastBooking(e);
+  return r.ok && /^BK-\d{8}-[0-9A-F]{4}$/.test(r.data.bookingId)
+    && row[bookCol('EmployeeID')] === 'EMP-A' && row[bookCol('ClientName')] === 'سارة'
+    && row[bookCol('Status')] === 'SCHEDULED' && row[bookCol('Date')] === cairoIso(2);
+});
+t('an admin books for another employee by naming them', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'هدى', amount: 300, employeeId: 'EMP-B' }, 'tok-admin');
+  return r.ok && lastBooking(e)[bookCol('EmployeeID')] === 'EMP-B';
+});
+t('an admin booking with no employee is refused rather than guessed', () =>
+  code(call(bookEnv(), 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'x', amount: 1 }, 'tok-admin')) === 'BAD_BOOKING');
+t('two live bookings cannot share a room at the same minute', () =>
+  code(call(bookEnv(), 'addBooking', { date: cairoIso(0), time: '23:30', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'BOOKING_CLASH');
+t('one person cannot be in two rooms at the same minute', () =>
+  code(call(bookEnv(), 'addBooking', { date: cairoIso(0), time: '23:30', roomId: 'R2', clientName: 'x', amount: 1 }, 'tok-emp')) === 'BOOKING_CLASH');
+t('a cancelled booking at that minute does not block a new one', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
+    Bookings: [BOOK_HEAD, BOOK({ BookingID:'B9', Date:cairoIso(0), Time:'09:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'ملغي', Status:'CANCELLED', Amount:100 })] };
+  return code(call(bookEnv({ store: store }), 'addBooking', { date: cairoIso(0), time: '09:00', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'OK';
+});
+for (const bad of [{ clientName: '' }, { time: 'noon' }, { roomId: 'R9' }, { amount: -5 }, { date: '' }]) {
+  t(`a booking with ${JSON.stringify(bad)} is BAD_BOOKING`, () => {
+    const p = Object.assign({ date: cairoIso(3), time: '10:00', roomId: 'R1', clientName: 'x', amount: 100, employeeId: 'EMP-B' }, bad);
+    return code(call(bookEnv(), 'addBooking', p, 'tok-admin')) === 'BAD_BOOKING';
+  });
+}
+t('the day list is the scope: the employee sees only their own rows, in time order', () => {
+  const r = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-emp');
+  return r.ok && r.data.every(b => b.employeeId === 'EMP-A') && r.data.map(b => b.time).join() === '11:00,12:00,23:30'
+    && r.data[0].room === 'غرفة 1' && r.data[0].status === 'COMPLETED';
+});
+t('the admin sees the whole day', () => call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data.length === 5);
+t('an edit sets the status and the money flags on the row', () => {
+  const e = bookEnv();
+  const r = call(e, 'updateBooking', { bookingId: 'B2', status: 'COMPLETED', paid: true, method: 'CASH' }, 'tok-emp');
+  const row = e.store.Bookings.filter(x => x[bookCol('BookingID')] === 'B2')[0];
+  return r.ok && row[bookCol('Status')] === 'COMPLETED' && row[bookCol('Paid')] === 'TRUE' && row[bookCol('Method')] === 'CASH';
+});
+t('an employee cannot edit another employee\'s booking: it looks exactly like a missing one', () =>
+  code(call(bookEnv(), 'updateBooking', { bookingId: 'B3', status: 'CANCELLED' }, 'tok-emp')) === 'NOT_FOUND');
+t('an unknown booking id is NOT_FOUND', () =>
+  code(call(bookEnv(), 'updateBooking', { bookingId: 'BK-NOPE', status: 'CANCELLED' }, 'tok-admin')) === 'NOT_FOUND');
+t('an edit that would double-book the room is refused', () =>
+  code(call(bookEnv(), 'updateBooking', { bookingId: 'B1', time: '23:30' }, 'tok-emp')) === 'BOOKING_CLASH');
+t('a status outside the four approved values is refused', () =>
+  code(call(bookEnv(), 'updateBooking', { bookingId: 'B2', status: 'PENDING' }, 'tok-emp')) === 'BAD_BOOKING');
+t('bookings and writes need a token like everything else', () => {
+  const e = bookEnv();
+  return code(call(e, 'bookings', {}, null)) === 'NO_TOKEN'
+    && code(call(e, 'addBooking', { date: cairoIso(4), time: '10:00', roomId: 'R1', clientName: 'x', amount: 1 }, null)) === 'NO_TOKEN';
+});
+t('route_ refuses the write actions to an unknown role', () =>
+  ['bookings', 'addBooking', 'updateBooking'].every(a => throwsCode(() => probe.ctx.route_(a, {}, { role: 'OWNER' })) === 'FORBIDDEN'));
+t('a booking write with no store is STORE_NOT_READY, not a silent success', () =>
+  code(call(dashEnv({ noDb: true }), 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'STORE_NOT_READY');
 
 // ---- Report ----
 console.log('\nResults by group:');
