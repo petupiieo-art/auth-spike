@@ -62,8 +62,8 @@ var STORE_WEEKDAYS_AR = { 1: 'الاثنين', 2: 'الثلاثاء', 3: 'الأ
 function storeDashboard_(user) {
   var now = storeNow_();
   var staff = storeRows_('staff'), rooms = storeRows_('rooms');
-  var bookings = storeBookingRows_(staff), payments = storeRows_('payments');
   var isAdmin = user.role === 'ADMIN';
+  var bookings = storeBookingRows_(staff, isAdmin ? '' : String(user.employeeId || '')), payments = storeRows_('payments');
   var me = storeStaff_(staff, user.employeeId);
   // An employee whose EmployeeID is not in Staff has nothing of their own. Zeros would read as a quiet day, so say it.
   if (!isAdmin && !me) throw fail_('NOT_LINKED');
@@ -98,6 +98,7 @@ function storeDashboard_(user) {
   }).slice(0, STORE_NEXT_LIMIT).map(function (b) {
     var room = storeRoom_(rooms, b.RoomID);
     return {
+      bookingId: String(b.BookingID).trim(),
       date: storeIso_(b.Date),
       time: storeHhmm_(b.Time),
       client: String(b.ClientName || '').trim(),
@@ -142,6 +143,8 @@ function storeDashboard_(user) {
 // never answer with numbers built from a schema they only half understand.
 function storeRows_(key) {
   var def = STORE_TABS[key];
+  var cached = storeCacheRead_('rows:' + def[0]);
+  if (cached) return cached;
   var sh = storeSheet_(def[0]);
   var values = sh.getDataRange().getValues();
   if (!values || !values.length) throw fail_('STORE_NOT_READY');
@@ -161,17 +164,95 @@ function storeRows_(key) {
     }
     if (!blank) { rec._row = r + 1; out.push(rec); }
   }
+  storeCacheWrite_('rows:' + def[0], out);
   return out;
 }
 
-function storeSheet_(name) {
+// Opening the workbook costs about as much as reading a tab (both ~250ms inside Apps Script), so a screen that reads
+// nine tabs used to pay for nine opens and nine reads on every load. The workbook is opened once per request, each
+// tab is read once, and the result is kept for a short while in the shared cache.
+// Every write bumps the cache version, so a read that follows a write can never come from before it.
+var STORE_SS = null;
+var STORE_MEM = {};
+var STORE_CACHE_VERSION_KEY = 'storeVersion';
+var STORE_CACHE_SECONDS = 60;
+var STORE_CACHE_CHUNK = 90000;   // CacheService refuses a value over 100KB, so a big tab is stored in pieces
+var STORE_CACHE_PIECES = 12;
+
+function storeSpreadsheet_() {
+  if (STORE_SS) return STORE_SS;
   var id = PropertiesService.getScriptProperties().getProperty(STORE_PROP_DB);
   if (!id) throw fail_('STORE_NOT_READY');
-  var ss = null;
-  try { ss = SpreadsheetApp.openById(id); } catch (x) { throw fail_('STORE_NOT_READY'); }
-  var sh = ss ? ss.getSheetByName(name) : null;
+  try { STORE_SS = SpreadsheetApp.openById(id); } catch (x) { throw fail_('STORE_NOT_READY'); }
+  return STORE_SS;
+}
+
+function storeSheet_(name) {
+  var sh = storeSpreadsheet_().getSheetByName(name);
   if (!sh) throw fail_('STORE_NOT_READY');
   return sh;
+}
+
+function storeCache_() {
+  try { return (typeof CacheService === 'undefined') ? null : CacheService.getScriptCache(); } catch (x) { return null; }
+}
+
+// The version is read once per request: every key carries it, so one bump makes every older entry unreachable.
+function storeCacheVersion_() {
+  if (STORE_MEM.version) return STORE_MEM.version;
+  var cache = storeCache_(), v = '0';
+  if (cache) { try { v = cache.get(STORE_CACHE_VERSION_KEY) || '0'; } catch (x) { v = '0'; } }
+  STORE_MEM.version = v;
+  return v;
+}
+
+// Called after every write. The rows on screen must never be older than the write that just happened.
+function storeCacheBust_() {
+  STORE_MEM = {};
+  var cache = storeCache_();
+  if (!cache) return;
+  // A counter, not a timestamp: two writes in the same millisecond must still make the older entry unreachable.
+  try {
+    var n = Number(cache.get(STORE_CACHE_VERSION_KEY) || '0') + 1;
+    cache.put(STORE_CACHE_VERSION_KEY, String(n), 21600);
+  } catch (x) { /* no cache is only slower */ }
+}
+
+function storeCacheRead_(key) {
+  if (STORE_MEM[key]) return STORE_MEM[key].slice();
+  var cache = storeCache_();
+  if (!cache) return null;
+  var full = key + '@' + storeCacheVersion_();
+  try {
+    var pieces = cache.get(full + ':n');
+    if (!pieces) return null;
+    var n = Number(pieces) || 0, raw = '';
+    for (var i = 0; i < n; i++) {
+      var part = cache.get(full + ':' + i);
+      if (part === null || part === undefined) return null;   // a piece expired: treat the whole tab as a miss
+      raw += part;
+    }
+    var rows = JSON.parse(raw);
+    if (!rows || !rows.length) return null;
+    STORE_MEM[key] = rows;
+    return rows.slice();
+  } catch (x) { return null; }
+}
+
+function storeCacheWrite_(key, rows) {
+  STORE_MEM[key] = rows;
+  var cache = storeCache_();
+  if (!cache) return;
+  try {
+    var full = key + '@' + storeCacheVersion_();
+    var raw = JSON.stringify(rows);
+    var n = Math.ceil(raw.length / STORE_CACHE_CHUNK) || 1;
+    if (n > STORE_CACHE_PIECES) return;   // too big to keep: reading it again beats a broken cache
+    for (var i = 0; i < n; i++) {
+      cache.put(full + ':' + i, raw.substr(i * STORE_CACHE_CHUNK, STORE_CACHE_CHUNK), STORE_CACHE_SECONDS);
+    }
+    cache.put(full + ':n', String(n), STORE_CACHE_SECONDS);
+  } catch (x) { /* no cache is only slower */ }
 }
 
 /* ---------- one session tab per employee ---------- */
@@ -196,6 +277,8 @@ function storeBookingTabs_(staff) {
 
 // Any tab as objects keyed by header name, with its row number kept for a later update.
 function storeTabRows_(tab, headers) {
+  var cached = storeCacheRead_('tab:' + tab);
+  if (cached) return cached;
   var sh = storeSheet_(tab);
   var values = sh.getDataRange().getValues();
   if (!values || !values.length) throw fail_('STORE_NOT_READY');
@@ -215,13 +298,16 @@ function storeTabRows_(tab, headers) {
     }
     if (!blank) { rec._row = r + 1; out.push(rec); }
   }
+  storeCacheWrite_('tab:' + tab, out);
   return out;
 }
 
 // Every employee's sessions, merged, each row tagged with the employee whose tab it came from.
-function storeBookingRows_(staff) {
+function storeBookingRows_(staff, onlyEmployeeId) {
   var out = [];
   storeBookingTabs_(staff).forEach(function (t) {
+    // An employee's day lives in their own tab. Reading the other five would cost five reads nobody looks at.
+    if (onlyEmployeeId && String(t.employeeId) !== String(onlyEmployeeId)) return;
     storeTabRows_(t.tab, STORE_BOOKING_HEADERS).forEach(function (b) {
       b.EmployeeID = t.employeeId;
       b._tab = t.tab;
@@ -942,7 +1028,7 @@ function storeBookings_(user, dateIso) {
     prev.Amount = Math.round((prev.Amount + storeMoney_(p.Amount)) * 100) / 100;
     if (date >= prev._last) { prev.Date = p.Date; prev._last = date; prev.PaymentID = p.PaymentID; }
   });
-  var list = storeBookingRows_(staff)
+  var list = storeBookingRows_(staff, user.role === 'ADMIN' ? '' : String(user.employeeId || ''))
     .filter(function (b) { return storeIso_(b.Date) === date && storeInScope_(user, b); })
     // A session with a time comes first, in time order; the imported ones with no time follow, so a day reads in the
     // order it happened instead of starting with everything the sheet never timed.
@@ -955,6 +1041,7 @@ function storeBookings_(user, dateIso) {
   // The form needs the rooms and the people it may book for; an employee only ever gets themselves.
   return {
     date: date,
+    me: { role: user.role, name: storeDisplayName_(user, staff) },
     bookings: list,
     rooms: rooms.map(function (r) { return { roomId: String(r.RoomID).trim(), name: String(r.Name).trim() }; }),
     // The picker carries each person's own percentage, read from the sheet on every load: what he edits in the Staff
@@ -996,7 +1083,8 @@ function storeAddBooking_(user, payload) {
       PatientCode: input.patientCode, PackageID: input.packageId || ''
     });
     if (input.packageId) storePackageSpend_(input.packageId, storeNow_().iso);
-    return { bookingId: id, packageId: input.packageId || '' };
+    storeCacheBust_();                     // what follows must be read from the sheet, not from before the write
+    return { bookingId: id, packageId: input.packageId || '', booking: storeBookingRowById_(user, id) };
   } finally {
     lock.releaseLock();
   }
@@ -1025,7 +1113,8 @@ function storeUpdateBooking_(user, payload) {
     } else if (wasPaid) {
       storeUnsettleBooking_(user, id);
     }
-    return { bookingId: id };
+    storeCacheBust_();
+    return { bookingId: id, booking: storeBookingRowById_(user, id) };
   } finally {
     lock.releaseLock();
   }
@@ -1278,9 +1367,11 @@ function storeSettleBooking_(user, booking, opts) {
     storeAppend_('payments', payload);
   }
   storeBookingUpdate_(row._tab, row._row, { Paid: 'TRUE', Method: method });
+  storeCacheBust_();
   return {
     paymentId: paymentId, bookingId: id, amount: split.total, method: method, date: date,
-    employeeShare: split.employee, adminShare: split.admin, sharePct: split.pct
+    employeeShare: split.employee, adminShare: split.admin, sharePct: split.pct,
+    booking: storeBookingRowById_(user, id)
   };
 }
 
@@ -1295,7 +1386,8 @@ function storeUnsettleBooking_(user, bookingId) {
   var mine = payments.filter(function (p) { return String(p.BookingID).trim() === id; });
   mine.forEach(function (p) { storeRemoveRow_('payments', p._row); });
   storeBookingUpdate_(row._tab, row._row, { Paid: 'FALSE', Method: '' });
-  return { bookingId: id, removed: mine.length };
+  storeCacheBust_();
+  return { bookingId: id, removed: mine.length, booking: storeBookingRowById_(user, id) };
 }
 
 // One-time: a payment row for every session already marked paid that has none. Safe to run twice: a session that
@@ -1326,6 +1418,31 @@ function storeBackfillPayments_(user) {
   });
   return { created: created, skipped: skipped, noAmount: noAmount, total: total, employeeTotal: employeeTotal,
            adminTotal: Math.round((total - employeeTotal) * 100) / 100 };
+}
+
+
+// One session in the shape the screens use, read after a write so the reply carries the row as the sheet now holds it.
+// The money behind it is summed the same way the day list sums it: a deposit plus the rest reads as one amount.
+function storePaymentFor_(bookingId) {
+  var id = String(bookingId || '').trim();
+  var mine = storeRows_('payments').filter(function (p) { return String(p.BookingID).trim() === id; });
+  if (!mine.length) return null;
+  var amount = 0, last = '', paymentId = '';
+  mine.forEach(function (p) {
+    amount = Math.round((amount + storeMoney_(p.Amount)) * 100) / 100;
+    var d = storeIso_(p.Date);
+    if (!last || d >= last) { last = d; paymentId = String(p.PaymentID).trim(); }
+  });
+  return { PaymentID: paymentId, Date: last, Amount: amount };
+}
+
+function storeBookingRowById_(user, bookingId) {
+  var rooms = storeRows_('rooms'), staff = storeRows_('staff');
+  var id = String(bookingId || '').trim();
+  var row = storeBookingRows_(staff, user.role === 'ADMIN' ? '' : String(user.employeeId || ''))
+    .filter(function (b) { return String(b.BookingID).trim() === id; })[0];
+  if (!row) return null;
+  return storeBookingOut_(row, rooms, storePaymentFor_(id));
 }
 
 function storeInScope_(user, row) {

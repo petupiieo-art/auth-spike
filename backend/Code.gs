@@ -50,7 +50,7 @@
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r27';
+var CODE_VERSION = 'auth-spike-r28';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -67,6 +67,12 @@ var IDENTITY_TTL_SECONDS = 300;    // how long a verified identity is reused
 var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet edit lands within 10 seconds
 
 // Default-deny policy: an action not listed here does not exist; a role not listed for an action is refused.
+// Every action that changes the sheets. After one of these the read cache is dropped, so the next read is the sheet.
+var WRITE_ACTIONS = {
+  addBooking: 1, updateBooking: 1, payBooking: 1, unpayBooking: 1, sellPackage: 1, addExpense: 1,
+  setShares: 1, setupExpenses: 1, backfillPatients: 1, backfillPayments: 1, migratePatientCodes: 1
+};
+
 var POLICY = {
   whoami:     ['ADMIN', 'EMPLOYEE'],
   dashboard:  ['ADMIN', 'EMPLOYEE'],
@@ -178,6 +184,8 @@ function doPost(e) {
 
     // 3. Route (default deny).
     var data = route_(req.action, payload, user);
+    // A write must never leave a cached read behind it. One place, so a new write cannot forget to say so.
+    if (WRITE_ACTIONS[req.action]) storeCacheBust_();
     // Timing marks, so the cost of each stage is measured rather than guessed. They never enter the response.
     console.log('t ' + req.action + ' verify=' + (tVerify - t0) + 'ms authz=' + (tAuthz - tVerify)
       + 'ms total=' + (Date.now() - t0) + 'ms');

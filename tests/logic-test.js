@@ -67,14 +67,14 @@ function clockDate(clock) {
 function makeCtx(sheetsInit, props, opts) {
   opts = opts || {};
   const clock = opts.clock || { t: Date.now() };
-  const sheets = sheetsInit, cache = {}, written = {};
+  const sheets = sheetsInit, cache = {}, written = {}, stats = { opens: 0, reads: 0 };
   const rangeObj = (name) => ({
     setValues(v) { written[name] = v; return this; }, setNumberFormat() { return this; }, clearDataValidations() { return this; },
     setDataValidation() { return this; }, setNote() { return this; }, setValue() { return this; }
   });
   const newSheet = name => ({ clear() {}, getRange: () => rangeObj(name) });
   const sheetFromRows = rows => ({
-    getDataRange: () => ({ getValues: () => rows.map(r => r.slice()) }),
+    getDataRange: () => { stats.reads++; return { getValues: () => rows.map(r => r.slice()) }; },
     getLastRow: () => rows.length,
     getLastColumn: () => rows.reduce((n, r) => Math.max(n, r.length), 0),
     getRange: (r, c, nr, nc) => ({
@@ -100,7 +100,7 @@ function makeCtx(sheetsInit, props, opts) {
     SpreadsheetApp: {
       getActiveSpreadsheet: () => ({ getSheetByName: n => wrapped[n], insertSheet: n => newSheet(n) }),
       // The product data lives in its own workbook (Script Property MEEAD_DB_ID), so a test can supply its tabs.
-      openById: id => { if (id !== 'DB1') throw new Error('no such spreadsheet'); return { getSheetByName: n => storeWrapped[n] || null }; },
+      openById: id => { stats.opens++; if (id !== 'DB1') throw new Error('no such spreadsheet'); return { getSheetByName: n => storeWrapped[n] || null }; },
       newDataValidation: () => ({ requireValueInList() { return this; }, setAllowInvalid() { return this; }, build() { return {}; } })
     },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
@@ -135,7 +135,7 @@ function makeCtx(sheetsInit, props, opts) {
     Session: { getActiveUser: () => ({ getEmail: () => '' }) }
   });
   vm.runInContext(SRC, ctx);
-  return { ctx, sheets, written, cache, clock };
+  return { ctx, sheets, written, cache, clock, stats };
 }
 
 // ---- Fail fast if the backend under test is not the expected revision ----
@@ -151,8 +151,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '84ad7821ee7ad28d1a3da0f60f8ae2f2e7cc53c839ffaa407095198a1e9ce5fb';
-const EXPECTED_VERSION = 'auth-spike-r27';
+const EXPECTED_SHA = 'f22bb12a2d1466036937c913d8535d657b68c5a482f6596de96b8dae07ee0ac4';
+const EXPECTED_VERSION = 'auth-spike-r28';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -1339,6 +1339,93 @@ t('an employee sees only their own patients\' packages', () => {
   const all = call(e, 'packages', {}, 'tok-admin');
   return mine.ok && mine.data.packages.length === 1 && all.data.packages.length === 2
     && mine.data.sizes.join(',') === '2,4,8' && mine.data.months === 3;
+});
+
+// ---- The cost of a screen: one open, one read per tab, and no read older than a write ----
+G('22 A screen pays for one open and one read per tab, and never reads across a write');
+t('the dashboard opens the workbook once and reads each tab once', () => {
+  const e = bookEnv();
+  e.stats.opens = 0; e.stats.reads = 0;
+  const r = dash(e, 'tok-admin');
+  // One open for the whole screen. Six reads: the Users sheet for the session, then Staff, Rooms, both session tabs
+  // and Payments. Before this, every one of those tabs opened the workbook again.
+  return r.ok && e.stats.opens === 1 && e.stats.reads === 6;
+});
+t('a second screen load is served from the cache instead of the sheet', () => {
+  const e = bookEnv();
+  dash(e, 'tok-admin');
+  e.stats.reads = 0;
+  const r = dash(e, 'tok-admin');
+  return r.ok && e.stats.reads === 0;
+});
+t('an employee reads only their own session tab', () => {
+  const e = bookEnv();
+  e.stats.reads = 0;
+  const r = dash(e, 'tok-emp');
+  // Five reads: Users, Staff, Rooms, their own tab, Payments. The other employee's tab is never opened.
+  return r.ok && r.data.scope === 'EMPLOYEE' && e.stats.reads === 5;
+});
+t('a write drops the cache, so the next read is the sheet', () => {
+  const e = bookEnv();
+  dash(e, 'tok-admin');
+  const added = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const day = call(e, 'bookings', { date: cairoIso(2) }, 'tok-admin');
+  const seen = (day.data.bookings || []).filter(b => b.bookingId === added.data.bookingId).length;
+  return added.ok && seen === 1;
+});
+t('a read after a write is the sheet, not a copy from before it', () => {
+  const e = bookEnv();
+  dash(e, 'tok-admin');                       // fills the cache
+  const added = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'هدى', amount: 300, employeeId: 'EMP-B' }, 'tok-admin');
+  const rows = tabRows(e, 'EMP-B');
+  const idAt = rows[0].indexOf('BookingID'), nameAt = rows[0].indexOf('ClientName');
+  const row = rows.filter(r => String(r[idAt]).trim() === added.data.bookingId)[0];
+  row[nameAt] = 'اسم من الشيت';               // edited straight in the sheet, behind the app
+  const day = call(e, 'bookings', { date: cairoIso(2) }, 'tok-admin');
+  return (day.data.bookings || []).some(b => b.bookingId === added.data.bookingId && b.client === 'اسم من الشيت');
+});
+t('the day list says who is asking, so the screen needs no second call', () => {
+  const admin = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin');
+  const emp = call(bookEnv(), 'bookings', { date: cairoIso(0) }, 'tok-emp');
+  return admin.data.me.role === 'ADMIN' && admin.data.me.name === 'gmail1'
+    && emp.data.me.role === 'EMPLOYEE' && emp.data.me.name === 'ياسمين';
+});
+t('adding a session replies with the row it wrote', () => {
+  const e = bookEnv();
+  const r = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const b = r.data.booking;
+  return r.ok && b && b.bookingId === r.data.bookingId && b.status === 'SCHEDULED' && b.amount === 250 && b.paid === false;
+});
+t('paying replies with the row, paid, and the money behind it', () => {
+  const e = bookEnv();
+  const added = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const paid = call(e, 'payBooking', { bookingId: added.data.bookingId, amount: 250, method: 'CASH' }, 'tok-admin');
+  const b = paid.data.booking;
+  return paid.ok && b && b.paid === true && b.paidAmount === 250 && b.method === 'CASH' && b.paymentId === paid.data.paymentId;
+});
+t('undoing a payment replies with the row, unpaid', () => {
+  const e = bookEnv();
+  const added = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  call(e, 'payBooking', { bookingId: added.data.bookingId, amount: 250, method: 'CASH' }, 'tok-admin');
+  const back = call(e, 'unpayBooking', { bookingId: added.data.bookingId }, 'tok-admin');
+  const b = back.data.booking;
+  return back.ok && b && b.paid === false && b.paidAmount === 0 && b.paymentId === '';
+});
+t('marking a session attended replies with the row, completed, and the money untouched', () => {
+  const e = bookEnv();
+  const added = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const done = call(e, 'updateBooking', { bookingId: added.data.bookingId, date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B', status: 'COMPLETED' }, 'tok-admin');
+  const b = done.data.booking;
+  return done.ok && b && b.status === 'COMPLETED' && b.paid === false && b.amount === 250;
+});
+t('marking the same session attended twice changes nothing the second time', () => {
+  const e = bookEnv();
+  const added = call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const p = { bookingId: added.data.bookingId, date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B', status: 'COMPLETED' };
+  call(e, 'updateBooking', p, 'tok-admin');
+  const again = call(e, 'updateBooking', p, 'tok-admin');
+  const rows = tabRows(e, 'EMP-B').filter(r => String(r[0]).trim() === added.data.bookingId);
+  return again.ok && again.data.booking.status === 'COMPLETED' && rows.length === 1;
 });
 
 // ---- Report ----
