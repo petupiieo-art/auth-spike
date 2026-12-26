@@ -41,7 +41,7 @@ window.Detail = (function () {
     sheet.className = 'sheet';
     sheet.id = 'detailSheet';
     sheet.innerHTML =
-      '<div class="sheet-in">' +
+      '<div class="sheet-card">' +
         '<div class="sheet-h"><b id="dTitle">الجلسة</b>' +
           '<button class="icon" type="button" id="dClose" aria-label="إغلاق">×</button></div>' +
         '<div id="dBody" class="dbody"></div>' +
