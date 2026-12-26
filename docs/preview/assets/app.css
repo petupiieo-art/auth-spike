@@ -176,7 +176,9 @@ main.wrap{max-width:940px; margin:0 auto; padding:16px 16px 34px}
 main.wrap{padding-bottom:96px}
 .tabbar{position:fixed;bottom:0;inset-inline:0;z-index:8;background:rgba(255,255,255,.97);
   border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom)}
-.tabbar a{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 0 7px;
+.tabbar{overflow-x:auto; scrollbar-width:none}
+.tabbar::-webkit-scrollbar{display:none}
+.tabbar a{flex:1 0 auto; min-width:54px; display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 2px 7px;
   font-size:11px;color:var(--ink3)}
 .tabbar a.on{color:var(--brand);font-weight:600}
 .tabbar svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -320,3 +322,23 @@ label.f{display:block;font-size:11.5px;color:var(--ink3);margin:11px 0 4px}
 .lrow .lwhat span{display:block; font-size:11px; color:var(--ink3); margin-top:2px}
 .dsect{font-size:11.5px; color:var(--ink3); margin:14px 0 2px}
 .dchange{font-size:12.5px; color:var(--ink2); background:var(--soft2); border-radius:9px; padding:7px 10px; margin-bottom:5px}
+
+/* المرضى: a card per patient, a search that filters what is already on the page, and one patient opened */
+.psearch{display:flex; align-items:center; gap:10px; margin:0 2px 2px}
+.psearch .inp{flex:1; height:44px; border-radius:13px}
+.pcount{font-size:11.5px; color:var(--ink3); white-space:nowrap}
+.pcard{padding:12px 15px; border-bottom:1px solid var(--line2); cursor:pointer}
+.pcard:last-child{border-bottom:none}
+.pcard:active{background:var(--soft2)}
+.pcard .pname{font-size:13.5px; font-weight:600}
+.pcard .pmeta{display:flex; gap:8px; align-items:center; margin-top:3px; font-size:11px; color:var(--ink3)}
+.pcard .pcode{background:var(--soft); color:var(--brand); border-radius:7px; padding:1px 7px; font-weight:600}
+.psess{display:flex; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--line2)}
+.psess:last-child{border-bottom:0}
+.psess .pswhen{width:64px; flex:none; text-align:center}
+.psess .pswhen b{display:block; font-size:12px; font-weight:600}
+.psess .pswhen span{display:block; font-size:10px; color:var(--ink4)}
+.psess .pswhat{flex:1; min-width:0}
+.psess .pswhat b{display:block; font-size:12.5px; font-weight:600}
+.psess .pswhat span{display:block; font-size:11px; color:var(--ink3); margin-top:1px}
+.psempty{font-size:12px; color:var(--ink3); padding:10px 0}

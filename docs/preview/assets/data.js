@@ -93,6 +93,17 @@ window.Data = (function () {
     ]
   };
 
+  var DEMO_CARD = {
+    patientCode: 'PT-0042', name: 'منة الله سامي', phone: '01001234567', employeeId: 'EMP-A',
+    sessionCount: 3, completedCount: 2, paidTotal: 900, lastVisit: '2026-12-20',
+    packages: [{ packageId: 'PKG-1', size: 4, price: 2000, purchasedAt: '2026-11-30', expiresAt: '2027-02-28', remaining: 2 }],
+    sessions: [
+      { bookingId: 'BK-9', date: '2026-12-20', time: '16:30', status: 'COMPLETED', amount: 400, paid: true, employeeId: 'EMP-A', employeeName: 'ياسمين', room: 'غرفة 2' },
+      { bookingId: 'BK-8', date: '2026-12-13', time: '16:30', status: 'COMPLETED', amount: 400, paid: true, employeeId: 'EMP-A', employeeName: 'ياسمين', room: 'غرفة 2' },
+      { bookingId: 'BK-7', date: '2026-12-27', time: '17:00', status: 'SCHEDULED', amount: 0, paid: false, employeeId: 'EMP-A', employeeName: 'ياسمين', room: 'غرفة 1' }
+    ]
+  };
+
   // Arabic counts a noun differently at one, two, three to ten, and eleven and up. "1 حجوزات" is the kind of thing that
   // makes a screen look careless, so the count and the word are chosen together in one place.
   function counted(n, forms) {
@@ -126,6 +137,10 @@ window.Data = (function () {
     // A package is 2, 4 or 8 sessions, priced at the sale, three months or open.
     sellPackage: function (p) { return call('sellPackage', p || {}); },
     packages: function (patientCode) { return call('packages', { patientCode: patientCode || '' }); },
+    // المرضى: the list a screen browses, and one patient opened with their sessions and packages.
+    patientCard: function (code) { return isDemo() ? Promise.resolve(DEMO_CARD) : call('patientCard', { code: code }); },
+    // A patient's name and phone, corrected. The code and the owner are not fields on this form.
+    updatePatient: function (p) { return isDemo() ? Promise.resolve(DEMO_CARD) : call('updatePatient', p || {}); },
     // سجل التحركات: every change in the app, newest first. The admin's screen; the backend refuses an employee.
     activity: function () { return isDemo() ? Promise.resolve(DEMO_ACTIVITY) : call('activity', {}); },
     signOut: clearToken,
