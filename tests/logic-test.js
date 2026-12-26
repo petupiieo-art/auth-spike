@@ -165,8 +165,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '008583aaed931c6b1e093b4d83afa5b5c403d81c920fe4ddee2f2f047a95957c';
-const EXPECTED_VERSION = 'auth-spike-r31';
+const EXPECTED_SHA = '1dfd10dcee38619b129f0b0e400ba84fee60566d0798c85e13a2cb66c110b00e';
+const EXPECTED_VERSION = 'auth-spike-r32';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -1607,6 +1607,21 @@ t('every write action is a real action with a policy, so nothing writes outside 
   const w = probe.ctx.WRITE_ACTIONS, p = probe.ctx.POLICY;
   return Object.keys(w).every(a => Object.prototype.hasOwnProperty.call(p, a))
     && !!w.setupLog && !!p.activity && !!w.addBooking && !!w.payBooking;
+});
+t('the time is stored as text, so it never comes back as a Date object', () => {
+  const e = bookEnv();
+  call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const raw = e.store[LOGTAB][1][logCol(e, 'At')];
+  return typeof raw === 'string' && ISO_SECONDS.test(raw);
+});
+t('a cell that arrives as a Date is read back as the same stamp, not as an object', () => {
+  const e = bookEnv();
+  call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const at = logCol(e, 'At');
+  e.store[LOGTAB][1][at] = new Date(Date.UTC(2026, 11, 26, 20, 41, 7));
+  const r = call(e, 'activity', {}, 'tok-admin');
+  return r.ok && typeof r.data.rows[0].at === 'string' && r.data.rows[0].at.indexOf('T') !== -1
+    && typeof r.data.startsAt === 'string' && r.data.startsAt.indexOf('T') !== -1;
 });
 t('setupLog makes the tab once and says so in the log', () => {
   const e = bookEnv();

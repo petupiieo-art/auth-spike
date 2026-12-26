@@ -1614,7 +1614,7 @@ function storeNextBookingId_(rows) {
 // "14:00" into a time value and hands it back as a Date, which is then read in another timezone: a booking typed at
 // 14:00 came back as 16:00. The leading apostrophe tells Sheets it is text, and it is not part of the value.
 function storeAsText_(header, value) {
-  if (header !== 'Date' && header !== 'Time') return value;
+  if (header !== 'Date' && header !== 'Time' && header !== 'At') return value;
   if (value === '' || value === null || value === undefined) return '';
   return "'" + String(value);
 }
@@ -1735,7 +1735,7 @@ function storeActivity_(user, payload) {
   for (var i = all.length - 1; i >= start; i--) out.push(storeLogOut_(all[i]));
   var startedAt = '';
   for (var j = 0; j < all.length; j++) {
-    var a = String(all[j].At || '').trim();
+    var a = storeStamp_(all[j].At);
     if (a) { startedAt = a; break; }
   }
   return { rows: out, total: all.length, shown: out.length, startsAt: startedAt, tab: STORE_TABS.log[0] };
@@ -1747,7 +1747,7 @@ function storeLogOut_(r) {
   var action = String(r.Action || '').trim();
   return {
     logId: String(r.LogID || '').trim(),
-    at: String(r.At || '').trim(),
+    at: storeStamp_(r.At),
     actor: String(r.Actor || '').trim(),
     actorName: String(r.ActorName || '').trim(),
     role: String(r.Role || '').trim(),
@@ -1758,6 +1758,13 @@ function storeLogOut_(r) {
     summary: String(r.Summary || '').trim(),
     details: details
   };
+}
+
+// A log stamp is text, but a cell can still arrive as a Date (typed by hand, or written by an older revision). It is
+// read back as the same Cairo wall-clock stamp rather than as a JavaScript Date, so the page never shows a raw object.
+function storeStamp_(v) {
+  if (storeIsDate_(v)) return Utilities.formatDate(v, STORE_TZ, "yyyy-MM-dd'T'HH:mm:ss");
+  return String(v === undefined || v === null ? '' : v).trim();
 }
 
 function storeLogId_() {
