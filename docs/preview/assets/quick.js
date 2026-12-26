@@ -7,6 +7,7 @@ window.Quick = (function () {
   'use strict';
 
   var current = null;          // {undo: fn, timer: id}
+  var inFlight = null;         // the tap's own call, so an undo can never race past it
 
   function el(id) { return document.getElementById(id); }
 
@@ -67,6 +68,7 @@ window.Quick = (function () {
     var call = kind === 'attend'
       ? Data.updateBooking({ bookingId: booking.bookingId, status: 'COMPLETED' })
       : Data.payBooking({ bookingId: booking.bookingId, amount: booking.amount, method: 'CASH' });
+    inFlight = call;
     return call.then(function (r) {
       if (r && r.booking) apply(fromRow(r.booking));
       return r;
@@ -82,9 +84,14 @@ window.Quick = (function () {
     var apply = handlers.apply || function () {};
     var failed = handlers.failed || function () {};
     apply(before);
-    var call = kind === 'attend'
-      ? Data.updateBooking({ bookingId: booking.bookingId, status: before.status })
-      : Data.unpayBooking({ bookingId: booking.bookingId });
+    // The undo waits for the tap's own call to finish. Reversing something the server has not finished writing is
+    // how you end up with a payment row and an unpaid session: the two writes land in whatever order they like.
+    var start = inFlight || Promise.resolve();
+    var call = start.catch(function () {}).then(function () {
+      return kind === 'attend'
+        ? Data.updateBooking({ bookingId: booking.bookingId, status: before.status })
+        : Data.unpayBooking({ bookingId: booking.bookingId });
+    });
     return call.then(function (r) {
       if (r && r.booking) apply(fromRow(r.booking));
       if (handlers.undone) handlers.undone();
