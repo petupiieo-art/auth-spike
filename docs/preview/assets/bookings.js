@@ -10,7 +10,7 @@
 
   var PRICE_MSG = 'السعر مطلوب — اكتب سعر الجلسة في خانة «السعر (ج.م)»، أو 0 لو الجلسة ببلاش.';
 
-  var state = { date: '', today: '', data: null, editing: null, admin: false, patientCode: '' };
+  var state = { date: '', today: '', data: null, editing: null, admin: false, patientCode: '', packageId: '', packages: [] };
 
   function el(id) { return document.getElementById(id); }
   function num(n) { return Number(n || 0).toLocaleString('en-US'); }
@@ -47,6 +47,9 @@
     if (code === 'NOT_LINKED') return 'حسابك مش مربوط بموظف. كلّم المدير يربط حسابك بموظف في شيت الموظفين.';
     if (code === 'PATIENT_NOT_FOUND') return 'الكود ده مش موجود في مرضاك. اكتب الاسم واختار من القائمة.';
     if (code === 'PATIENT_AMBIGUOUS') return 'فيه أكتر من مريض بالاسم ده — اختار واحد من القائمة.';
+    if (code === 'PACKAGE_EMPTY') return 'الباكدج ده خلص — مفيش جلسات فاضلة فيه.';
+    if (code === 'PACKAGE_EXPIRED') return 'الباكدج ده عدّت مدته. سجّل الجلسة بسعرها العادي.';
+    if (code === 'PACKAGE_NOT_FOUND') return 'الباكدج ده مش موجود للمريض ده. اختار باكدج تاني.';
     if (code === 'BOOKING_CLASH') return 'الميعاد ده محجوز بالفعل — غيّر الوقت أو الغرفة.';
     if (code === 'BAD_BOOKING') return 'راجع البيانات: الغرفة واسم العميل مطلوبين، والوقت مطلوب للحجز الجديد.';
     if (code === 'PRICE_REQUIRED') return PRICE_MSG;
@@ -132,6 +135,38 @@
     el('fClient').value = p.name;
     showChosen(p.patientCode, p.name);
     clearPicks();
+    loadPackages(p.patientCode);
+  }
+
+  // The patient's usable packages, offered right there in the form: choosing one means this session is paid for
+  // already, so it carries no price of its own.
+  function loadPackages(code) {
+    state.packageId = '';
+    state.packages = [];
+    el('pkgWrap').className = 'hidden';
+    if (!code) return;
+    Data.packages(code).then(function (d) {
+      var list = (d && d.packages || []).filter(function (x) { return x.usable; });
+      state.packages = list;
+      if (!list.length) return;
+      el('fPackage').innerHTML = '<option value="">بدون باكدج — جلسة بسعرها</option>' + list.map(function (x) {
+        var when = x.expiresAt ? ' لحد ' + x.expiresAt : ' · مفتوح';
+        return '<option value="' + esc(x.packageId) + '">باكدج ' + esc(x.size) + ' جلسات · باقي ' + esc(x.remaining) + when + '</option>';
+      }).join('');
+      el('pkgWrap').className = '';
+    }).catch(function () { el('pkgWrap').className = 'hidden'; });
+  }
+
+  function applyPackage(id) {
+    state.packageId = id || '';
+    if (state.packageId) {
+      el('fAmount').value = '0';
+      el('fAmount').disabled = true;
+      el('fPaid').value = '';
+      el('methodWrap').className = 'hidden';
+    } else {
+      el('fAmount').disabled = false;
+    }
   }
 
   function searchPatients(q) {
@@ -169,6 +204,10 @@
     el('fDur').value = String(booking ? booking.durationMin : 60);
     el('fClient').value = booking ? booking.client : '';
     state.patientCode = booking ? (booking.patientCode || '') : '';
+    state.packageId = '';
+    state.packages = [];
+    el('pkgWrap').className = 'hidden';
+    el('fAmount').disabled = false;
     clearPicks();
     showChosen(state.patientCode, booking ? booking.client : '');
     el('fAmount').value = booking ? booking.amount : '';
@@ -217,8 +256,10 @@
   function closeSheet() { el('sheet').className = 'sheet'; state.editing = null; }
 
   function save() {
+    // A session drawn against a package is already paid for, so it carries no price of its own.
+    var onPackage = !!state.packageId;
     // An empty price is refused here, before anything is sent: the sheet must never record a zero nobody typed.
-    if (String(el('fAmount').value).trim() === '') {
+    if (!onPackage && String(el('fAmount').value).trim() === '') {
       say(PRICE_MSG);
       el('fAmount').focus();
       return;
@@ -230,9 +271,10 @@
       clientName: el('fClient').value.trim(),
       patientCode: state.patientCode || '',
       roomId: el('fRoom').value,
-      amount: Number(el('fAmount').value || 0),
-      paid: el('fPaid').value === '1',
-      method: el('fPaid').value === '1' ? el('fMethod').value : ''
+      amount: onPackage ? 0 : Number(el('fAmount').value || 0),
+      paid: onPackage ? false : el('fPaid').value === '1',
+      packageId: state.packageId || '',
+      method: !onPackage && el('fPaid').value === '1' ? el('fMethod').value : ''
     };
     if (state.admin) payload.employeeId = el('fEmp').value;
     var done;
@@ -267,6 +309,10 @@
       var q = el('fClient').value.trim();
       state.patientCode = '';
       showChosen('', '');
+      state.packageId = '';
+      state.packages = [];
+      el('pkgWrap').className = 'hidden';
+      el('fAmount').disabled = false;
       if (pickTimer) clearTimeout(pickTimer);
       if (q.length < 2) { clearPicks(); return; }
       pickTimer = setTimeout(function () { searchPatients(q); }, 250);
@@ -274,6 +320,7 @@
     el('closeSheet').addEventListener('click', closeSheet);
     el('cancelSheet').addEventListener('click', closeSheet);
     el('save').addEventListener('click', save);
+    el('fPackage').addEventListener('change', function () { applyPackage(el('fPackage').value); });
     el('fPaid').addEventListener('change', function () {
       el('methodWrap').className = el('fPaid').value === '1' ? '' : 'hidden';
     });

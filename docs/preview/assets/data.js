@@ -95,6 +95,9 @@ window.Data = (function () {
     expenses: function (from, to) { return call('expenses', { from: from || '', to: to || '' }); },
     addExpense: function (p) { return call('addExpense', p || {}); },
     report: function (from, to) { return call('report', { from: from || '', to: to || '' }); },
+    // A package is 2, 4 or 8 sessions, priced at the sale, three months or open.
+    sellPackage: function (p) { return call('sellPackage', p || {}); },
+    packages: function (patientCode) { return call('packages', { patientCode: patientCode || '' }); },
     signOut: clearToken,
     me: function () { return isDemo() ? Promise.resolve({ role: DEMO.scope }) : call('whoami', {}); },
     dashboard: function () { return isDemo() ? Promise.resolve(DEMO) : call('dashboard', {}); },
