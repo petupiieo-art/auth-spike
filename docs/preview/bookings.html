@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/app.css?v=15">
+<link rel="stylesheet" href="assets/app.css?v=16">
 </head>
 <body class="page-app">
 <header class="topbar">
@@ -83,6 +83,16 @@
       <div><label class="f" for="fAmount">السعر (ج.م)</label><input class="inp" id="fAmount" type="number" min="0" step="5" inputmode="numeric"></div>
       <div><label class="f" for="fPaid">الدفع</label><select class="inp" id="fPaid"><option value="">لسه</option><option value="1">مدفوع</option></select></div>
     </div>
+    <div id="methodWrap" class="hidden">
+      <label class="f" for="fMethod">طريقة الدفع</label>
+      <select class="inp" id="fMethod">
+        <option value="CASH">كاش</option><option value="TRANSFER">تحويل</option><option value="WALLET">محفظة</option>
+      </select>
+    </div>
+    <div id="paidBox" class="hidden">
+      <div class="paidline" id="paidLine"></div>
+      <button class="btn ghost small" type="button" id="unpay">تراجع عن الدفع</button>
+    </div>
     <div id="statusWrap" class="hidden">
       <label class="f" for="fStatus">الحالة</label>
       <select class="inp" id="fStatus">
@@ -98,8 +108,8 @@
   </div>
 </div>
 
-<script src="assets/config.js?v=15"></script>
-<script src="assets/data.js?v=15"></script>
-<script src="assets/bookings.js?v=15"></script>
+<script src="assets/config.js?v=16"></script>
+<script src="assets/data.js?v=16"></script>
+<script src="assets/bookings.js?v=16"></script>
 </body>
 </html>
