@@ -156,15 +156,24 @@
         if (!x) return;
         var b = { bookingId: x.bookingId, status: 'SCHEDULED', paid: x.paid, amount: x.amount, method: x.method || '' };
         var kind = button.getAttribute('data-act');
+        var card = Saved.begin(kind === 'attend' ? 'تسجيل حضور ' + (x.client || 'الجلسة') : 'تسجيل ' + egp(x.amount) + ' مدفوعة');
         Quick.tap(kind, b, {
           label: kind === 'attend' ? 'تم تسجيل حضور ' + (x.client || 'الجلسة') : 'تم تسجيل ' + egp(x.amount) + ' مدفوعة',
           apply: function (patch) {
             for (var k in patch) { if (Object.prototype.hasOwnProperty.call(patch, k)) { b[k] = patch[k]; x[k] = patch[k]; } }
             render(shown);
           },
-          failed: function (code) { var m = errorText(code); fail(m[0], m[1]); },
+          failed: function (code) { Saved.fail(card, { what: (x.client || '') + ' · ' + egp(x.amount), note: errorText(code)[0] }); },
           undone: function () { refreshSoon(); }
-        }).then(refreshSoon).catch(function () { /* the row is already back */ });
+        }).then(function (r) {
+          var row = r && r.booking ? r.booking : x;
+          var what = String(row.client || x.client || '');
+          if (row.time || x.time) what += ' · ' + clock(row.time || x.time);
+          what += ' · ' + egp(row.amount === undefined ? x.amount : row.amount);
+          what += row.paid ? ' · مدفوع' : (row.status === 'COMPLETED' ? ' · تم' : '');
+          Saved.ok(card, { what: what, onGo: function () { location.href = 'bookings.html'; } });
+          refreshSoon();
+        }).catch(function () { /* the row is already back */ });
       });
     }
     var settled = false;
