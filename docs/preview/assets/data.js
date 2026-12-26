@@ -48,6 +48,21 @@ window.Data = (function () {
     ]
   };
 
+
+  // The same sample day the dashboard shows in demo mode, so the bookings screen can be looked at before the
+  // centre has entered anything. Nothing is sent anywhere in demo mode.
+  var DEMO_BOOKINGS = {
+    date: '2026-12-26',
+    rooms: [{ roomId: 'R1', name: 'غرفة 1' }, { roomId: 'R2', name: 'غرفة 2' }, { roomId: 'R3', name: 'غرفة 3' }],
+    staff: [{ employeeId: 'EMP-A', name: 'ياسمين' }, { employeeId: 'EMP-B', name: 'منة' }],
+    bookings: [
+      { bookingId: 'BK-1', date: '2026-12-26', time: '16:30', durationMin: 60, roomId: 'R2', room: 'غرفة 2', employeeId: 'EMP-A', client: 'منة الله سامي', status: 'SCHEDULED', amount: 250, paid: true, method: 'CASH' },
+      { bookingId: 'BK-2', date: '2026-12-26', time: '17:15', durationMin: 60, roomId: 'R1', room: 'غرفة 1', employeeId: 'EMP-A', client: 'يوسف إبراهيم', status: 'SCHEDULED', amount: 250, paid: false, method: '' },
+      { bookingId: 'BK-3', date: '2026-12-26', time: '18:00', durationMin: 60, roomId: 'R3', room: 'غرفة 3', employeeId: 'EMP-B', client: 'سلمى عبد الرحمن', status: 'COMPLETED', amount: 400, paid: true, method: 'WALLET' },
+      { bookingId: 'BK-4', date: '2026-12-26', time: '19:30', durationMin: 60, roomId: 'R2', room: 'غرفة 2', employeeId: 'EMP-A', client: 'أميرة فتحي', status: 'CANCELLED', amount: 250, paid: false, method: '' }
+    ]
+  };
+
   return {
     isDemo: isDemo,
     hasToken: function () { return !!token(); },
@@ -55,6 +70,9 @@ window.Data = (function () {
     signIn: function (idToken) { setToken(idToken); return call('whoami', {}); },
     signOut: clearToken,
     me: function () { return isDemo() ? Promise.resolve({ role: DEMO.scope }) : call('whoami', {}); },
-    dashboard: function () { return isDemo() ? Promise.resolve(DEMO) : call('dashboard', {}); }
+    dashboard: function () { return isDemo() ? Promise.resolve(DEMO) : call('dashboard', {}); },
+    bookings: function (date) { return isDemo() ? Promise.resolve(DEMO_BOOKINGS) : call('bookings', { date: date || '' }); },
+    addBooking: function (p) { return call('addBooking', p || {}); },
+    updateBooking: function (p) { return call('updateBooking', p || {}); }
   };
 })();
