@@ -31,6 +31,7 @@ const TOKENS = {
   'tok-admin': jwt(tk({ sub:'900', email:'gmail1@gmail.com' })),
   'tok-emp': jwt(tk({ sub:'111', email:'gmail2@gmail.com' })),
   'tok-emp-renamed': jwt(tk({ sub:'111', email:'gmail2-renamed@gmail.com' })),
+  'tok-admin-named': jwt(tk({ sub:'900', email:'gmail1@gmail.com', name:'ياسين اشرف' })),
   'tok-emp-other-sub': jwt(tk({ sub:'222', email:'gmail2@gmail.com' })),
   'tok-stranger': jwt(tk({ sub:'333', email:'stranger@gmail.com' })),
   'tok-wrong-aud': jwt(tk({ aud:'OTHER', sub:'111', email:'gmail2@gmail.com' })),
@@ -150,8 +151,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '6272960a5460fa9a85b9cb1ec02490da95b0f6dc0b506725d18457e609662acb';
-const EXPECTED_VERSION = 'auth-spike-r16';
+const EXPECTED_SHA = '595ebe4f3cc0af4c8060d311e4a12ad9e425be6e9f8b9681ee24518ad8a7aee7';
+const EXPECTED_VERSION = 'auth-spike-r18';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -595,6 +596,28 @@ t('the admin gets the whole place: today\'s five rows, counted by status', () =>
   return r.ok && r.data.scope === 'ADMIN' && r.data.todayStats.sessions === 5
     && r.data.todayStats.booked === 2 && r.data.todayStats.completed === 1 && r.data.todayStats.cancelled === 1
     && r.data.todayStats.noshow === 0; });
+t('whoami carries the name a screen should show: Staff for an employee, Google for the admin', () => {
+  const e = dashEnv();
+  const emp = call(e, 'whoami', {}, 'tok-emp');
+  const adm = call(e, 'whoami', {}, 'tok-admin-named');
+  return emp.ok && emp.data.name === 'ياسمين' && adm.ok && adm.data.name === 'ياسين اشرف';
+});
+t('an employee whose EmployeeID is not in Staff is told, not shown a day of zeros', () => {
+  const store = STORE({});
+  const e = makeCtx({ Users: [H.slice(), ADMIN(), EMP({ EmployeeID:'EMP-Z' })], Clients_Canary: CLIENTS() },
+    { MEEAD_DB_ID: 'DB1' }, { store: store });
+  e.store = store;
+  const d = call(e, 'dashboard', {}, 'tok-emp');
+  const b = call(e, 'bookings', { date: cairoIso(0) }, 'tok-emp');
+  return code(d) === 'NOT_LINKED' && code(b) === 'NOT_LINKED';
+});
+t('the admin keeps working with no Staff row, and shows the Google name from the token', () => {
+  const store = STORE({});
+  const e = makeCtx({ Users: [H.slice(), ADMIN()], Clients_Canary: CLIENTS() }, { MEEAD_DB_ID: 'DB1' }, { store: store });
+  e.store = store;
+  const r = call(e, 'dashboard', {}, 'tok-admin-named');
+  return r.ok && r.data.scope === 'ADMIN' && r.data.me.name === 'ياسين اشرف';
+});
 t('the employee gets only their own rows (Employee Data Isolation holds on the new action)', () => {
   const r = dash(dashEnv(), 'tok-emp');
   return r.ok && r.data.scope === 'EMPLOYEE' && r.data.todayStats.sessions === 3

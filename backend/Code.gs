@@ -50,7 +50,7 @@
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r16';
+var CODE_VERSION = 'auth-spike-r18';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -221,7 +221,10 @@ function verifyIdToken_(token) {
   var exp = Number(claims.exp);
   if (!(exp * 1000 > Date.now())) throw fail_('INVALID_TOKEN');
 
-  var ident = { sub: String(claims.sub), email: String(claims.email).toLowerCase(), exp: exp };
+  // The display name is Google's own claim. It is never an authorization input: role and employeeId come from the
+  // Users sheet alone, and an employee's name comes from Staff.
+  var ident = { sub: String(claims.sub), email: String(claims.email).toLowerCase(), exp: exp,
+                name: String(claims.name || '').trim() };
   var ttl = Math.min(IDENTITY_TTL_SECONDS, Math.floor(exp - Date.now() / 1000));
   if (ttl > 0) cache.put(key, JSON.stringify(ident), ttl);
   return ident;
@@ -405,6 +408,7 @@ function authorize_(ident) {
     var user = {
       email: ident.email,
       sub: ident.sub,
+      name: ident.name || '',
       role: match.role,
       employeeId: match.role === 'EMPLOYEE' ? match.employeeId : '',
       suspensionEnforced: enforceAccess
@@ -426,6 +430,7 @@ function route_(action, payload, user) {
     case 'whoami':
       return {
         email: user.email,
+        name: storeDisplayNameSafe_(user),
         role: user.role,
         employeeId: user.employeeId,
         suspensionEnforced: !!user.suspensionEnforced,

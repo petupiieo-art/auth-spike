@@ -50,6 +50,8 @@ function storeDashboard_(user) {
   var bookings = storeBookingRows_(staff), payments = storeRows_('payments');
   var isAdmin = user.role === 'ADMIN';
   var me = storeStaff_(staff, user.employeeId);
+  // An employee whose EmployeeID is not in Staff has nothing of their own. Zeros would read as a quiet day, so say it.
+  if (!isAdmin && !me) throw fail_('NOT_LINKED');
   var myRoom = me ? storeRoom_(rooms, me.RoomID) : null;
   var roomsInScope = isAdmin ? rooms : (myRoom ? [myRoom] : []);
 
@@ -96,7 +98,7 @@ function storeDashboard_(user) {
     weekday: now.weekdayAr,
     weekStart: now.weekStart,
     me: {
-      name: me && String(me.Name).trim() ? String(me.Name).trim() : storeNameFromEmail_(user.email),
+      name: storeDisplayName_(user, staff),
       room: myRoom ? String(myRoom.Name).trim() : '',
       sharePct: me ? storeNum_(me.EmployeeSharePct) : null
     },
@@ -257,6 +259,23 @@ function storeNow_() {
   };
 }
 
+// The name a screen puts next to the account. Staff owns an employee's name; an admin has no Staff row, so Google's
+// name from the token is used, and the email prefix only stands in when neither exists.
+function storeDisplayName_(user, staffRows) {
+  var staff = staffRows || storeRows_('staff');
+  var me = storeStaff_(staff, user.employeeId);
+  if (me && String(me.Name).trim()) return String(me.Name).trim();
+  return String(user.name || '').trim() || storeNameFromEmail_(user.email);
+}
+
+// whoami answers before any store read, and a name is cosmetic: if the store is unreadable the screen still gets an
+// answer (the dashboard and the bookings list fail loudly on their own reads).
+function storeDisplayNameSafe_(user) {
+  try { return storeDisplayName_(user); } catch (e) {
+    return String(user.name || '').trim() || storeNameFromEmail_(user.email);
+  }
+}
+
 function storeStaff_(staff, employeeId) {
   var id = String(employeeId || '').trim();
   if (!id) return null;
@@ -349,6 +368,8 @@ function storeBookings_(user, dateIso) {
   var date = storeIso_(dateIso) || storeNow_().iso;
   var rooms = storeRows_('rooms');
   var staff = storeRows_('staff');
+  // Same rule as the dashboard: an employee who is not in Staff is told, not handed an empty day.
+  if (user.role !== 'ADMIN' && !storeStaff_(staff, user.employeeId)) throw fail_('NOT_LINKED');
   var payments = storeRows_('payments');
   // A session can have more than one payment row (a deposit, then the rest). The day list shows the total taken for
   // the session and the date of the last payment, not just one of the rows.
