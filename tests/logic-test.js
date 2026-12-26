@@ -165,8 +165,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '1dfd10dcee38619b129f0b0e400ba84fee60566d0798c85e13a2cb66c110b00e';
-const EXPECTED_VERSION = 'auth-spike-r32';
+const EXPECTED_SHA = '1e72d02d8d8f40f9756d4957d74d7a0c93a50959c41bcc651c1747d35cdffd80';
+const EXPECTED_VERSION = 'auth-spike-r33';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -1622,6 +1622,15 @@ t('a cell that arrives as a Date is read back as the same stamp, not as an objec
   const r = call(e, 'activity', {}, 'tok-admin');
   return r.ok && typeof r.data.rows[0].at === 'string' && r.data.rows[0].at.indexOf('T') !== -1
     && typeof r.data.startsAt === 'string' && r.data.startsAt.indexOf('T') !== -1;
+});
+t('a stamp that came back from the cache as an ISO instant reads as Cairo time, not UTC', () => {
+  const e = bookEnv();
+  call(e, 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'سارة', amount: 250, employeeId: 'EMP-B' }, 'tok-admin');
+  const at = logCol(e, 'At');
+  e.store[LOGTAB][1][at] = '2026-12-26T20:50:40.000Z';
+  const r = call(e, 'activity', {}, 'tok-admin');
+  // Cairo is two hours ahead of UTC in December, and the stamp comes back in the same shape as a fresh row.
+  return r.ok && r.data.rows[0].at === '2026-12-26T22:50:40' && ISO_SECONDS.test(r.data.startsAt);
 });
 t('setupLog makes the tab once and says so in the log', () => {
   const e = bookEnv();

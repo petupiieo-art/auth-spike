@@ -1764,7 +1764,13 @@ function storeLogOut_(r) {
 // read back as the same Cairo wall-clock stamp rather than as a JavaScript Date, so the page never shows a raw object.
 function storeStamp_(v) {
   if (storeIsDate_(v)) return Utilities.formatDate(v, STORE_TZ, "yyyy-MM-dd'T'HH:mm:ss");
-  return String(v === undefined || v === null ? '' : v).trim();
+  var s = String(v === undefined || v === null ? '' : v).trim();
+  // A date that came back through the JSON cache is an ISO instant, so it is turned back into Cairo wall-clock time
+  // instead of being shown as UTC. One place, so a row written before this revision reads like a row written after it.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s)) {
+    return Utilities.formatDate(new Date(s), STORE_TZ, "yyyy-MM-dd'T'HH:mm:ss");
+  }
+  return s;
 }
 
 function storeLogId_() {
