@@ -82,6 +82,8 @@ function makeCtx(sheetsInit, props, opts) {
       setValue(v) { rows[r-1][c-1] = typeof v === 'string' && v.charAt(0) === "'" ? v.slice(1) : v; return this; },
       getValues() { const out = []; for (let i = 0; i < (nr || 1); i++) { const row = rows[r-1+i] || []; const line = [];
         for (let j = 0; j < (nc || 1); j++) line.push(row[c-1+j] === undefined ? '' : row[c-1+j]); out.push(line); } return out; },
+      clearContent() { for (let i = 0; i < (nr || 1); i++) { const row = rows[r-1+i]; if (!row) continue;
+        for (let j = 0; j < (nc || 1); j++) row[c-1+j] = ''; } return this; },
       setValues(v) { for (let i = 0; i < v.length; i++) { const ri = r-1+i; if (!rows[ri]) rows[ri] = [];
         for (let j = 0; j < v[i].length; j++) { const cell = v[i][j];
           rows[ri][c-1+j] = typeof cell === 'string' && cell.charAt(0) === "'" ? cell.slice(1) : cell; } } return this; }
@@ -148,8 +150,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '506c9794b0bcbbce73e6faf075531979560a405a6a093a713532f7942e1dc066';
-const EXPECTED_VERSION = 'auth-spike-r14';
+const EXPECTED_SHA = '7453dc51097920364a5467a14cb880195ba587d705ac59896f147ebd5a483d33';
+const EXPECTED_VERSION = 'auth-spike-r15';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -624,7 +626,9 @@ t('a workbook that cannot be opened -> STORE_NOT_READY', () => {
 t('a time typed as a fraction of a day reads as HH:mm', () => {
   const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
     Bookings: [BOOK_HEAD, BOOK({ BookingID:'B2', Date:cairoIso(0), Time:0.5, RoomID:'R1', EmployeeID:'EMP-A', ClientName:'typed', Status:'SCHEDULED', Amount:1 })] };
-  return dash(dashEnv({ store: store })).data.next[0].time === '12:00'; });
+  // Read it from the day list, not from the next-up list: that one only holds sessions later than the moment the
+  // test runs, so the assertion would pass in the morning and fail in the afternoon.
+  return call(dashEnv({ store: store }), 'bookings', { date: cairoIso(0) }, 'tok-admin').data.bookings[0].time === '12:00'; });
 t('a blank row in the middle of a tab is ignored', () => {
   const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
     Bookings: [BOOK_HEAD, BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'10:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'x', Status:'SCHEDULED', Amount:1 }),
@@ -735,6 +739,128 @@ t('route_ refuses the write actions to an unknown role', () =>
   ['bookings', 'addBooking', 'updateBooking'].every(a => throwsCode(() => probe.ctx.route_(a, {}, { role: 'OWNER' })) === 'FORBIDDEN'));
 t('a booking write with no store is STORE_NOT_READY, not a silent success', () =>
   code(call(dashEnv({ noDb: true }), 'addBooking', { date: cairoIso(2), time: '09:00', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'STORE_NOT_READY');
+
+G('16 Payments: one row per payment, and the flag and the money move together');
+const payEnv = (o) => {
+  o = o || {};
+  const store = o.store || { Staff: STAFF(), Rooms: ROOMS(), Bookings: BOOKINGS(), Payments: PAYMENTS() };
+  const e = dashEnv({ store: store });
+  e.store = store;
+  return e;
+};
+const payCol = (name) => PAY_HEAD.indexOf(name);
+const payRows = (e) => e.store.Payments.slice(1).filter(r => String(r[payCol('PaymentID')]).trim() !== '');
+const bookRow = (e, id) => e.store.Bookings.filter(r => String(r[bookCol('BookingID')]).trim() === id)[0];
+t('paying a session writes one payment row, split by the employee percentage', () => {
+  const e = payEnv();
+  const r = call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const row = payRows(e).filter(x => x[payCol('BookingID')] === 'B2')[0];
+  return r.ok && !!row && row[payCol('Amount')] === 250 && row[payCol('EmployeeShare')] === 175
+    && row[payCol('AdminShare')] === 75 && row[payCol('Method')] === 'CASH'
+    && bookRow(e, 'B2')[bookCol('Paid')] === 'TRUE';
+});
+t('a room that names its own percentage pays the employee that share instead', () => {
+  const rooms = [['RoomID','Name','OpenFrom','OpenTo','EmployeeSharePct'],['R1','غرفة 1','10:00','18:00',100],['R2','غرفة 2','12:00','20:00','']];
+  const e = payEnv({ store: { Staff: STAFF(), Rooms: rooms, Bookings: BOOKINGS(), Payments: PAYMENTS() } });
+  const r = call(e, 'payBooking', { bookingId: 'B2', method: 'TRANSFER' }, 'tok-admin');
+  const row = payRows(e).filter(x => x[payCol('BookingID')] === 'B2')[0];
+  return r.ok && row[payCol('EmployeeShare')] === 250 && row[payCol('AdminShare')] === 0;
+});
+t('paying the same session twice replaces the payment instead of adding a second one', () => {
+  const e = payEnv();
+  call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const first = payRows(e).length;
+  const r = call(e, 'payBooking', { bookingId: 'B2', method: 'WALLET' }, 'tok-admin');
+  const mine = payRows(e).filter(x => x[payCol('BookingID')] === 'B2');
+  return r.ok && payRows(e).length === first && mine.length === 1 && mine[0][payCol('Method')] === 'WALLET';
+});
+t('undoing a payment removes the money and clears the flag, and leaves the session alone', () => {
+  const e = payEnv();
+  call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const r = call(e, 'unpayBooking', { bookingId: 'B2' }, 'tok-admin');
+  const row = bookRow(e, 'B2');
+  return r.ok && r.data.removed === 1 && payRows(e).filter(x => x[payCol('BookingID')] === 'B2').length === 0
+    && row[bookCol('Paid')] === 'FALSE' && row[bookCol('ClientName')] === 'يوسف' && row[bookCol('Amount')] === 250;
+});
+t('marking a session paid from the edit form records its payment too', () => {
+  const e = payEnv();
+  const r = call(e, 'updateBooking', { bookingId: 'B3', paid: true, method: 'CASH' }, 'tok-admin');
+  const row = payRows(e).filter(x => x[payCol('BookingID')] === 'B3')[0];
+  return r.ok && !!row && row[payCol('Amount')] === 400 && row[payCol('EmployeeShare')] === 260;
+});
+t('unmarking it from the form takes the payment back out', () => {
+  const e = payEnv();
+  call(e, 'updateBooking', { bookingId: 'B3', paid: true, method: 'CASH' }, 'tok-admin');
+  const r = call(e, 'updateBooking', { bookingId: 'B3', paid: false }, 'tok-admin');
+  return r.ok && payRows(e).filter(x => x[payCol('BookingID')] === 'B3').length === 0
+    && bookRow(e, 'B3')[bookCol('Paid')] === 'FALSE';
+});
+t('the dashboard money follows the payments that were recorded', () => {
+  const e = payEnv();
+  const before = dash(e).data.money;
+  call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const after = dash(e).data.money;
+  return after.today === before.today + 250 && after.todayPayments === before.todayPayments + 1;
+});
+t('the picker carries each employee\'s own percentage, straight from the sheet', () => {
+  const d = call(payEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data;
+  return d.staff.length === 2 && d.staff[0].sharePct === 70 && d.staff[1].sharePct === 65;
+});
+t('a percentage he changes in the sheet is the one the split uses, with nothing cached', () => {
+  const staff = [['EmployeeID','Name','RoomID','EmployeeSharePct','Status'],['EMP-A','ياسمين','R1',50,'ACTIVE']];
+  const e = payEnv({ store: { Staff: staff, Rooms: ROOMS(), Bookings: BOOKINGS(), Payments: [PAY_HEAD] } });
+  call(e, 'payBooking', { bookingId: 'B2', method: 'CASH' }, 'tok-admin');
+  const row = payRows(e)[0];
+  return row[payCol('EmployeeShare')] === 125 && row[payCol('AdminShare')] === 125;
+});
+t('an employee sees only their own share of the money', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Bookings: BOOKINGS(),
+    Payments: [PAY_HEAD,
+      PAY({ PaymentID:'P1', Date:cairoIso(0), BookingID:'B1', Amount:250, Method:'CASH', EmployeeID:'EMP-A', EmployeeShare:175, AdminShare:75 }),
+      PAY({ PaymentID:'P2', Date:cairoIso(0), BookingID:'B3', Amount:400, Method:'CASH', EmployeeID:'EMP-B', EmployeeShare:260, AdminShare:140 })] };
+  const e = payEnv({ store: store });
+  const admin = dash(e, 'tok-admin').data.money;
+  const m = dash(e, 'tok-emp').data.money;
+  return admin.today === 650 && m.today === 175 && m.todayPayments === 1;
+});
+t('a session belonging to someone else is NOT_FOUND, never paid by mistake', () =>
+  code(call(payEnv(), 'payBooking', { bookingId: 'B3', method: 'CASH' }, 'tok-emp')) === 'NOT_FOUND');
+t('a payment with nothing to record is refused', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: PAYMENTS(),
+    Bookings: [BOOK_HEAD, BOOK({ BookingID:'B0', Date:cairoIso(0), Time:'09:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'صفر', Status:'COMPLETED', Amount:0, Paid:'FALSE' })] };
+  return code(call(payEnv({ store: store }), 'payBooking', { bookingId: 'B0', method: 'CASH' }, 'tok-admin')) === 'BAD_PAYMENT';
+});
+t('the day list carries the payment behind each paid session', () => {
+  const d = call(payEnv(), 'bookings', { date: cairoIso(0) }, 'tok-admin').data;
+  const b1 = d.bookings.filter(b => b.bookingId === 'B1')[0];
+  const b2 = d.bookings.filter(b => b.bookingId === 'B2')[0];
+  // B1 carries three payments in the fixture; the day shows what was taken in total and when it was last paid.
+  return b1.paidAmount === 1250 && b1.paidDate === cairoIso(0) && b1.paymentId !== '' && b2.paymentId === '' && b2.paidAmount === 0;
+});
+t('the backfill pays every flagged session that has no payment, and nothing else', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
+    Bookings: [BOOK_HEAD,
+      BOOK({ BookingID:'B1', Date:cairoIso(-2), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أ', Status:'COMPLETED', Amount:500, Paid:'TRUE' }),
+      BOOK({ BookingID:'B2', Date:cairoIso(-2), Time:'12:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'ب', Status:'COMPLETED', Amount:390, Paid:'TRUE' }),
+      BOOK({ BookingID:'B3', Date:cairoIso(-2), Time:'13:00', RoomID:'R2', EmployeeID:'EMP-B', ClientName:'ج', Status:'SCHEDULED', Amount:400, Paid:'FALSE' }),
+      BOOK({ BookingID:'B4', Date:cairoIso(-2), Time:'14:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'د', Status:'COMPLETED', Amount:0, Paid:'TRUE' })] };
+  const e = payEnv({ store: store });
+  const r = call(e, 'backfillPayments', {}, 'tok-admin');
+  const rows = payRows(e);
+  return r.ok && r.data.created === 2 && r.data.skipped === 0 && r.data.noAmount === 1
+    && rows.length === 2 && r.data.total === 890 && r.data.employeeTotal === 623
+    && rows[0][payCol('Date')] === cairoIso(-2);
+});
+t('running the backfill twice creates nothing the second time', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
+    Bookings: [BOOK_HEAD, BOOK({ BookingID:'B1', Date:cairoIso(-2), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أ', Status:'COMPLETED', Amount:500, Paid:'TRUE' })] };
+  const e = payEnv({ store: store });
+  call(e, 'backfillPayments', {}, 'tok-admin');
+  const again = call(e, 'backfillPayments', {}, 'tok-admin');
+  return again.ok && again.data.created === 0 && again.data.skipped === 1 && payRows(e).length === 1;
+});
+t('the backfill is admin-only', () =>
+  code(call(payEnv(), 'backfillPayments', {}, 'tok-emp')) === 'FORBIDDEN');
 
 // ---- Report ----
 console.log('\nResults by group:');

@@ -264,6 +264,21 @@ function storeBookings_(user, dateIso) {
   var date = storeIso_(dateIso) || storeNow_().iso;
   var rooms = storeRows_('rooms');
   var staff = storeRows_('staff');
+  var payments = storeRows_('payments');
+  // A session can have more than one payment row (a deposit, then the rest). The day list shows the total taken for
+  // the session and the date of the last payment, not just one of the rows.
+  var payBy = {};
+  payments.forEach(function (p) {
+    var id = String(p.BookingID).trim();
+    var prev = payBy[id];
+    var date = storeIso_(p.Date);
+    if (!prev) {
+      payBy[id] = { PaymentID: p.PaymentID, Date: p.Date, Amount: storeMoney_(p.Amount), _last: date };
+      return;
+    }
+    prev.Amount = Math.round((prev.Amount + storeMoney_(p.Amount)) * 100) / 100;
+    if (date >= prev._last) { prev.Date = p.Date; prev._last = date; prev.PaymentID = p.PaymentID; }
+  });
   var list = storeRows_('bookings')
     .filter(function (b) { return storeIso_(b.Date) === date && storeInScope_(user, b); })
     // A session with a time comes first, in time order; the imported ones with no time follow, so a day reads in the
@@ -273,14 +288,23 @@ function storeBookings_(user, dateIso) {
       if (!ta !== !tb) return ta ? -1 : 1;
       return ta < tb ? -1 : ta > tb ? 1 : 0;
     })
-    .map(function (b) { return storeBookingOut_(b, rooms); });
+    .map(function (b) { return storeBookingOut_(b, rooms, payBy[String(b.BookingID).trim()]); });
   // The form needs the rooms and the people it may book for; an employee only ever gets themselves.
   return {
     date: date,
     bookings: list,
     rooms: rooms.map(function (r) { return { roomId: String(r.RoomID).trim(), name: String(r.Name).trim() }; }),
+    // The picker carries each person's own percentage, read from the sheet on every load: what he edits in the Staff
+    // tab is what the split uses, with nothing cached in between.
     staff: staff.filter(function (s) { return storeInScope_(user, s); })
-      .map(function (s) { return { employeeId: String(s.EmployeeID).trim(), name: String(s.Name).trim() }; })
+      .map(function (s) {
+        var pct = storeNum_(s.EmployeeSharePct);
+        return {
+          employeeId: String(s.EmployeeID).trim(),
+          name: String(s.Name).trim(),
+          sharePct: isFinite(pct) && pct >= 0 && pct <= 100 ? pct : null
+        };
+      })
   };
 }
 
@@ -313,11 +337,18 @@ function storeUpdateBooking_(user, payload) {
     var row = rows.filter(function (b) { return String(b.BookingID).trim() === id && storeInScope_(user, b); })[0];
     if (!row) throw fail_('NOT_FOUND');           // someone else's booking looks exactly like a missing one
     var input = storeBookingInput_(user, payload, rooms, rows, row);
+    var wasPaid = storeBool_(row.Paid);
     storeUpdate_('bookings', row._row, {
       Date: input.date, Time: input.time, DurationMin: input.durationMin, RoomID: input.roomId,
       EmployeeID: input.employeeId, ClientName: input.clientName, Status: input.status,
       Amount: input.amount, Paid: input.paid ? 'TRUE' : 'FALSE', Method: input.method
     });
+    // The flag and the money move together. A session with no amount on it has nothing to record.
+    if (input.paid) {
+      if (storeMoney_(input.amount) > 0) storeSettleBooking_(user, { bookingId: id }, { method: input.method });
+    } else if (wasPaid) {
+      storeUnsettleBooking_(user, id);
+    }
     return { bookingId: id };
   } finally {
     lock.releaseLock();
@@ -369,7 +400,7 @@ function storeBookingInput_(user, payload, rooms, rows, existing) {
   };
 }
 
-function storeBookingOut_(b, rooms) {
+function storeBookingOut_(b, rooms, payment) {
   var room = storeRoom_(rooms, b.RoomID);
   return {
     bookingId: String(b.BookingID).trim(),
@@ -383,8 +414,146 @@ function storeBookingOut_(b, rooms) {
     status: storeStatus_(b.Status),
     amount: storeMoney_(b.Amount),
     paid: storeBool_(b.Paid),
-    method: String(b.Method || '').trim()
+    method: String(b.Method || '').trim(),
+    // The payment behind the flag, when there is one, so the screen can show what was actually taken and when.
+    paymentId: payment ? String(payment.PaymentID).trim() : '',
+    paidDate: payment ? storeIso_(payment.Date) : '',
+    paidAmount: payment ? storeMoney_(payment.Amount) : 0
   };
+}
+
+/* ---------- payments: the one place money is written ---------- */
+
+// A room may carry its own share percentage in an optional EmployeeSharePct column on Rooms: an online session pays
+// the practitioner in full, the way the clinic sheet does, while a clinic session pays the employee's own percentage.
+// The column is optional, so a store without it keeps working on the employee's percentage alone.
+function storeRoomPct_(rooms) {
+  var def = STORE_TABS.rooms, sh = storeSheet_(def[0]);
+  var width = sh.getLastColumn();
+  if (!width) return {};
+  var header = sh.getRange(1, 1, 1, width).getValues()[0].map(function (x) { return String(x).trim(); });
+  var atId = header.indexOf('RoomID'), atPct = header.indexOf('EmployeeSharePct');
+  if (atId === -1 || atPct === -1) return {};
+  var values = sh.getDataRange().getValues(), out = {};
+  for (var r = 1; r < values.length; r++) {
+    var id = String(values[r][atId] || '').trim();
+    var pct = String(values[r][atPct] === undefined || values[r][atPct] === null ? '' : values[r][atPct]).trim();
+    if (id && pct !== '' && isFinite(Number(pct))) out[id] = Number(pct);
+  }
+  return out;
+}
+
+// The split of one payment: the employee's share and the centre's, in EGP, to the piastre.
+function storeSplit_(amount, pct) {
+  var total = Math.round(storeMoney_(amount) * 100) / 100;
+  var p = Number(pct);
+  if (!isFinite(p) || p < 0) p = 0;
+  if (p > 100) p = 100;
+  var employee = Math.round(total * p) / 100;
+  return { total: total, employee: employee, admin: Math.round((total - employee) * 100) / 100, pct: p };
+}
+
+function storePctFor_(booking, rooms, staff) {
+  var roomPct = storeRoomPct_(rooms);
+  var id = String(booking.RoomID || '').trim();
+  if (Object.prototype.hasOwnProperty.call(roomPct, id)) return roomPct[id];
+  var me = storeStaff_(staff, booking.EmployeeID);
+  var pct = me ? storeNum_(me.EmployeeSharePct) : 0;
+  return isFinite(pct) && pct >= 0 && pct <= 100 ? pct : 0;
+}
+
+function storePaymentId_(rows) {
+  var day = storeNow_().iso.replace(/-/g, '');
+  var taken = {};
+  rows.forEach(function (p) { taken[String(p.PaymentID).trim()] = true; });
+  for (var i = 0; i < 50; i++) {
+    var id = 'PAY-' + day + '-' + Utilities.getUuid().replace(/-/g, '').slice(0, 4).toUpperCase();
+    if (!taken[id]) return id;
+  }
+  throw fail_('BUSY');
+}
+
+// Record the money for one session: one payment row, the split worked out here, and the session marked paid in the
+// same step so the flag and the money can never disagree. Paying a session that already has a payment replaces it
+// rather than adding a second one.
+function storeSettleBooking_(user, booking, opts) {
+  opts = opts || {};
+  var rooms = storeRows_('rooms'), staff = storeRows_('staff');
+  var rows = storeRows_('bookings'), payments = storeRows_('payments');
+  var id = String(booking.bookingId || booking.BookingID || '').trim();
+  var row = rows.filter(function (b) { return String(b.BookingID).trim() === id && storeInScope_(user, b); })[0];
+  if (!row) throw fail_('NOT_FOUND');
+  var amount = opts.amount === undefined || opts.amount === null || opts.amount === ''
+    ? storeMoney_(row.Amount) : storeMoney_(opts.amount);
+  if (!(amount > 0)) throw fail_('BAD_PAYMENT');
+  var method = String(opts.method === undefined ? row.Method : opts.method || '').trim();
+  var date = storeIso_(opts.date) || storeNow_().iso;
+  var split = storeSplit_(amount, storePctFor_(row, rooms, staff));
+
+  var existing = payments.filter(function (p) { return String(p.BookingID).trim() === id; });
+  var payload = {
+    Date: date, BookingID: id, Amount: split.total, Method: method,
+    EmployeeID: String(row.EmployeeID).trim(), EmployeeShare: split.employee, AdminShare: split.admin,
+    RecordedAt: Utilities.formatDate(new Date(), STORE_TZ, "yyyy-MM-dd'T'HH:mm:ss")
+  };
+  var paymentId;
+  if (existing.length) {
+    paymentId = String(existing[0].PaymentID).trim();
+    storeUpdate_('payments', existing[0]._row, payload);
+    for (var i = 1; i < existing.length; i++) storeRemoveRow_('payments', existing[i]._row);
+  } else {
+    paymentId = storePaymentId_(payments);
+    payload.PaymentID = paymentId;
+    storeAppend_('payments', payload);
+  }
+  storeUpdate_('bookings', row._row, { Paid: 'TRUE', Method: method });
+  return {
+    paymentId: paymentId, bookingId: id, amount: split.total, method: method, date: date,
+    employeeShare: split.employee, adminShare: split.admin, sharePct: split.pct
+  };
+}
+
+// Undo the money without touching the session: its payment rows go, the session stays exactly as it is except for
+// the paid flag, which follows the money.
+function storeUnsettleBooking_(user, bookingId) {
+  var rows = storeRows_('bookings'), payments = storeRows_('payments');
+  var id = String(bookingId || '').trim();
+  var row = rows.filter(function (b) { return String(b.BookingID).trim() === id && storeInScope_(user, b); })[0];
+  if (!row) throw fail_('NOT_FOUND');
+  var mine = payments.filter(function (p) { return String(p.BookingID).trim() === id; });
+  mine.forEach(function (p) { storeRemoveRow_('payments', p._row); });
+  storeUpdate_('bookings', row._row, { Paid: 'FALSE', Method: '' });
+  return { bookingId: id, removed: mine.length };
+}
+
+// One-time: a payment row for every session already marked paid that has none. Safe to run twice: a session that
+// already has a payment is skipped. The date is the session's own date, so history lands where it happened.
+function storeBackfillPayments_(user) {
+  var rows = storeRows_('bookings'), payments = storeRows_('payments');
+  var staff = storeRows_('staff'), rooms = storeRows_('rooms');
+  var have = {};
+  payments.forEach(function (p) { have[String(p.BookingID).trim()] = true; });
+  var created = 0, skipped = 0, noAmount = 0, total = 0, employeeTotal = 0;
+  rows.forEach(function (b) {
+    if (!storeInScope_(user, b) || !storeBool_(b.Paid)) return;
+    var id = String(b.BookingID).trim();
+    if (have[id]) { skipped++; return; }
+    var amount = storeMoney_(b.Amount);
+    if (!(amount > 0)) { noAmount++; return; }
+    var split = storeSplit_(amount, storePctFor_(b, rooms, staff));
+    storeAppend_('payments', {
+      PaymentID: storePaymentId_(payments), Date: storeIso_(b.Date) || storeNow_().iso, BookingID: id,
+      Amount: split.total, Method: String(b.Method || '').trim(), EmployeeID: String(b.EmployeeID).trim(),
+      EmployeeShare: split.employee, AdminShare: split.admin,
+      RecordedAt: Utilities.formatDate(new Date(), STORE_TZ, "yyyy-MM-dd'T'HH:mm:ss")
+    });
+    payments.push({ BookingID: id });
+    have[id] = true;
+    created++; total = Math.round((total + split.total) * 100) / 100;
+    employeeTotal = Math.round((employeeTotal + split.employee) * 100) / 100;
+  });
+  return { created: created, skipped: skipped, noAmount: noAmount, total: total, employeeTotal: employeeTotal,
+           adminTotal: Math.round((total - employeeTotal) * 100) / 100 };
 }
 
 function storeInScope_(user, row) {
@@ -411,6 +580,12 @@ function storeAsText_(header, value) {
   if (header !== 'Date' && header !== 'Time') return value;
   if (value === '' || value === null || value === undefined) return '';
   return "'" + String(value);
+}
+
+function storeRemoveRow_(key, rowIndex) {
+  var def = STORE_TABS[key], sh = storeSheet_(def[0]);
+  var width = sh.getLastColumn();
+  if (width > 0) sh.getRange(rowIndex, 1, 1, width).clearContent();
 }
 
 function storeAppend_(key, obj) {

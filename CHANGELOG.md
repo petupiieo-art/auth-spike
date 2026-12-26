@@ -1,5 +1,29 @@
 # Auth prototype change log
 
+## Payments: one row per payment, and the split read from the sheet (Revision 15)
+
+**The money is now a record, not a flag. Marking a session paid writes a payment row; undoing it takes the row back
+out and leaves the session untouched.**
+
+- `payBooking` records one payment for a session: amount, method, employee, and the split into `EmployeeShare` and
+  `AdminShare`. `unpayBooking` removes it and clears the paid flag. Marking a session paid from the edit form runs the
+  same path, so the flag and the money can never disagree.
+- **The percentage comes from the sheet.** Each employee's own `EmployeeSharePct` in the Staff tab decides the split,
+  read on every call with nothing cached; a room may carry its own `EmployeeSharePct` column (optional, empty by
+  default) for a room that pays a different share. Paying a session that already has a payment replaces it rather
+  than adding a second one.
+- **`backfillPayments`** (admin only, run once from the editor as `runBackfillPayments`) writes a payment row for every
+  session already marked paid that has none, dated the session's own date. Safe to run twice: a session that has a
+  payment is skipped. Sessions with no amount are counted, not paid.
+- The day list carries each session's payment (id, amount, date), and a session with more than one payment shows the
+  total taken and the date of the last one.
+- The screen: a method picker when a session is marked paid, the payment shown on the session, and a «تراجع عن الدفع»
+  action.
+- **Tests.** 292 checks in 16 groups. Group 16 is new: 16 checks covering the split, a room-level percentage, paying
+  twice, undoing, the form path both ways, the dashboard totals following the payments, an employee seeing only their
+  share, another employee's session refused, a zero-amount session refused, the payment on the day list, the backfill
+  and its second run, and the admin-only rule.
+
 ## Bookings: add, edit and the day list (Revision 12)
 
 **Three actions on the same module, and one rule for every write: the employee id comes from the session.**

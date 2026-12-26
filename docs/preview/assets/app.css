@@ -221,3 +221,8 @@ label.f{display:block;font-size:11.5px;color:var(--ink3);margin:11px 0 4px}
 .chip.st.noshow{background:var(--redSoft);color:var(--red)}
 .row{cursor:pointer}
 .row:active{background:var(--soft2)}
+
+/* The payment behind a session, in the edit sheet: what was taken, how, and when. */
+.paidline{background:#F1F7F5;border:1px solid #DCE9E5;border-radius:12px;padding:10px 12px;margin:2px 0 8px;
+  color:#0E5A50;font-weight:600;font-size:13px;direction:rtl;text-align:right}
+.btn.small{width:auto;padding:8px 14px;font-size:13px}

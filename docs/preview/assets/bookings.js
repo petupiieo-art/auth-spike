@@ -47,6 +47,7 @@
     if (code === 'NOT_FOUND') return 'الحجز ده مش موجود أو مش بتاعك.';
     if (code === 'STORE_NOT_READY') return 'قاعدة بيانات المركز لسه مش متظبطة.';
     if (code === 'BUSY') return 'في حد بيحفظ في نفس اللحظة. جرّب تاني.';
+    if (code === 'BAD_PAYMENT') return 'الجلسة دي ملهاش سعر، فمفيش مبلغ يتسجل. حدد السعر الأول.';
     return 'مش عارفين نحفظ دلوقتي (' + code + ').';
   }
 
@@ -114,13 +115,39 @@
     el('fClient').value = booking ? booking.client : '';
     el('fAmount').value = booking ? booking.amount : '';
     el('fPaid').value = booking && booking.paid ? '1' : '';
+    el('fMethod').value = booking && booking.method ? booking.method : 'CASH';
+    el('methodWrap').className = booking && booking.paid ? '' : 'hidden';
+    showPaid(booking);
     el('fStatus').value = booking ? booking.status : 'SCHEDULED';
     fillSelect(el('fRoom'), (state.data.rooms || []).map(function (r) { return { v: r.roomId, t: r.name }; }), booking ? booking.roomId : '');
     var staff = state.data.staff || [];
     el('empWrap').className = state.admin ? '' : 'hidden';
-    if (state.admin) fillSelect(el('fEmp'), staff.map(function (s) { return { v: s.employeeId, t: s.name }; }), booking ? booking.employeeId : '');
+    if (state.admin) {
+      // Each person is shown with the percentage he set for them in the Staff tab, so the split is visible before saving.
+      fillSelect(el('fEmp'), staff.map(function (s) {
+        return { v: s.employeeId, t: s.sharePct === null || s.sharePct === undefined ? s.name : s.name + ' · ' + s.sharePct + '%' };
+      }), booking ? booking.employeeId : '');
+    }
     el('sheet').className = 'sheet open';
     setTimeout(function () { el('fClient').focus(); }, 120);
+  }
+
+  // What was actually taken for this session: the payment row behind the flag, or nothing when it is unpaid.
+  function showPaid(booking) {
+    var box = el('paidBox');
+    if (!booking || !booking.paid || !(booking.paidAmount > 0)) { box.className = 'hidden'; el('paidLine').textContent = ''; return; }
+    box.className = '';
+    var when = booking.paidDate ? ' · ' + shortDate(booking.paidDate) : '';
+    el('paidLine').textContent = 'مدفوع ' + egp(booking.paidAmount) + (booking.method ? ' · ' + methodAr(booking.method) : '') + when;
+  }
+
+  function methodAr(m) {
+    return ({ CASH: 'كاش', TRANSFER: 'تحويل', WALLET: 'محفظة' })[String(m).toUpperCase()] || m;
+  }
+
+  function shortDate(iso) {
+    var p = String(iso || '').split('-');
+    return p.length === 3 ? Number(p[2]) + ' ' + (MONTHS[Number(p[1]) - 1] || '') : iso;
   }
 
   function fillSelect(sel, items, value) {
@@ -139,7 +166,8 @@
       clientName: el('fClient').value.trim(),
       roomId: el('fRoom').value,
       amount: Number(el('fAmount').value || 0),
-      paid: el('fPaid').value === '1'
+      paid: el('fPaid').value === '1',
+      method: el('fPaid').value === '1' ? el('fMethod').value : ''
     };
     if (state.admin) payload.employeeId = el('fEmp').value;
     var done;
@@ -171,6 +199,21 @@
     el('closeSheet').addEventListener('click', closeSheet);
     el('cancelSheet').addEventListener('click', closeSheet);
     el('save').addEventListener('click', save);
+    el('fPaid').addEventListener('change', function () {
+      el('methodWrap').className = el('fPaid').value === '1' ? '' : 'hidden';
+    });
+    el('unpay').addEventListener('click', function () {
+      if (!state.editing) return;
+      el('unpay').disabled = true;
+      Data.unpayBooking({ bookingId: state.editing.bookingId }).then(function () {
+        el('unpay').disabled = false;
+        closeSheet();
+        return load(state.date);
+      }).catch(function (e) {
+        el('unpay').disabled = false;
+        say(errText(e.code));
+      });
+    });
     el('list').addEventListener('click', function (ev) {
       var row = ev.target.closest ? ev.target.closest('.row') : null;
       if (!row || !state.data) return;

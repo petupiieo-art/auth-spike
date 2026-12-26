@@ -54,9 +54,9 @@ window.Data = (function () {
   var DEMO_BOOKINGS = {
     date: '2026-12-26',
     rooms: [{ roomId: 'R1', name: 'غرفة 1' }, { roomId: 'R2', name: 'غرفة 2' }, { roomId: 'R3', name: 'غرفة 3' }],
-    staff: [{ employeeId: 'EMP-A', name: 'ياسمين' }, { employeeId: 'EMP-B', name: 'منة' }],
+    staff: [{ employeeId: 'EMP-A', name: 'ياسمين', sharePct: 70 }, { employeeId: 'EMP-B', name: 'منة', sharePct: 65 }],
     bookings: [
-      { bookingId: 'BK-1', date: '2026-12-26', time: '16:30', durationMin: 60, roomId: 'R2', room: 'غرفة 2', employeeId: 'EMP-A', client: 'منة الله سامي', status: 'SCHEDULED', amount: 250, paid: true, method: 'CASH' },
+      { bookingId: 'BK-1', date: '2026-12-26', time: '16:30', durationMin: 60, roomId: 'R2', room: 'غرفة 2', employeeId: 'EMP-A', client: 'منة الله سامي', status: 'SCHEDULED', amount: 250, paid: true, method: 'CASH', paymentId: 'PAY-1', paidDate: '2026-12-26', paidAmount: 250 },
       { bookingId: 'BK-2', date: '2026-12-26', time: '17:15', durationMin: 60, roomId: 'R1', room: 'غرفة 1', employeeId: 'EMP-A', client: 'يوسف إبراهيم', status: 'SCHEDULED', amount: 250, paid: false, method: '' },
       { bookingId: 'BK-3', date: '2026-12-26', time: '18:00', durationMin: 60, roomId: 'R3', room: 'غرفة 3', employeeId: 'EMP-B', client: 'سلمى عبد الرحمن', status: 'COMPLETED', amount: 400, paid: true, method: 'WALLET' },
       { bookingId: 'BK-4', date: '2026-12-26', time: '19:30', durationMin: 60, roomId: 'R2', room: 'غرفة 2', employeeId: 'EMP-A', client: 'أميرة فتحي', status: 'CANCELLED', amount: 250, paid: false, method: '' },
@@ -88,6 +88,9 @@ window.Data = (function () {
     // In demo mode nothing leaves the page: a save closes the sheet and redraws the sample day, so the form can be
     // tried before the centre has a backend to write to.
     addBooking: function (p) { return isDemo() ? Promise.resolve({ bookingId: 'BK-DEMO' }) : call('addBooking', p || {}); },
-    updateBooking: function (p) { return isDemo() ? Promise.resolve({ bookingId: (p && p.bookingId) || 'BK-DEMO' }) : call('updateBooking', p || {}); }
+    updateBooking: function (p) { return isDemo() ? Promise.resolve({ bookingId: (p && p.bookingId) || 'BK-DEMO' }) : call('updateBooking', p || {}); },
+    // The money is its own record: paying writes a payment row, undoing takes it back out.
+    payBooking: function (p) { return isDemo() ? Promise.resolve({ amount: (p && p.amount) || 0 }) : call('payBooking', p || {}); },
+    unpayBooking: function (p) { return isDemo() ? Promise.resolve({ removed: 1 }) : call('unpayBooking', p || {}); }
   };
 })();

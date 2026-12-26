@@ -50,7 +50,7 @@
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r14';
+var CODE_VERSION = 'auth-spike-r15';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -70,6 +70,9 @@ var POLICY = {
   bookings:   ['ADMIN', 'EMPLOYEE'],
   addBooking: ['ADMIN', 'EMPLOYEE'],
   updateBooking: ['ADMIN', 'EMPLOYEE'],
+  payBooking: ['ADMIN', 'EMPLOYEE'],
+  unpayBooking: ['ADMIN', 'EMPLOYEE'],
+  backfillPayments: ['ADMIN'],
   myClients:  ['EMPLOYEE'],
   getClient:  ['ADMIN', 'EMPLOYEE'],
   allClients: ['ADMIN']
@@ -110,6 +113,14 @@ function setupSpike() {
   // Triggers the one-time permission prompt for outbound requests (the key set is the only outbound call left).
   UrlFetchApp.fetch(JWKS_URL, { muteHttpExceptions: true });
   Logger.log('Setup done (' + CODE_VERSION + '). Now edit the Users sheet and set GOOGLE_CLIENT_ID in Script Properties.');
+}
+
+// ONE-TIME, run from the editor: a payment row for every session already marked paid that has none. Safe to run
+// twice. It runs as an admin and touches only MEEAD_DB.
+function runBackfillPayments() {
+  var result = storeBackfillPayments_({ role: 'ADMIN', email: Session.getEffectiveUser().getEmail(), employeeId: '' });
+  Logger.log('BACKFILL ' + JSON.stringify(result));
+  return result;
 }
 
 function setList_(range, values) {
@@ -455,6 +466,16 @@ function route_(action, payload, user) {
 
     case 'updateBooking':
       return storeUpdateBooking_(user, payload);
+
+    case 'payBooking': // the money for one session: one payment row, the split worked out in Store.gs
+      return storeSettleBooking_(user, { bookingId: payload.bookingId },
+        { amount: payload.amount, method: payload.method, date: payload.date });
+
+    case 'unpayBooking': // undo the money, leave the session alone
+      return storeUnsettleBooking_(user, payload.bookingId);
+
+    case 'backfillPayments': // one-time, admin only: a payment row for every session marked paid that has none
+      return storeBackfillPayments_(user);
 
     default:
       throw fail_('UNKNOWN_ACTION');
