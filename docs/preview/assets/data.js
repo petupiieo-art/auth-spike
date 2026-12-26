@@ -65,6 +65,34 @@ window.Data = (function () {
     ]
   };
 
+  // A sample of the activity log, used only with ?demo=1 so the page can be looked at before the centre has a
+  // backend. In demo mode nothing is sent anywhere and nothing is written.
+  var DEMO_ACTIVITY = {
+    total: 5, shown: 5, startsAt: '2026-12-26T20:12:41',
+    rows: [
+      { logId: 'LOG-1', at: '2026-12-26T20:41:07', actor: 'petupiieo@gmail.com', actorName: 'ياسين', role: 'ADMIN',
+        action: 'payBooking', actionAr: 'سجّل دفع', target: 'payment', targetId: 'PAY-0001',
+        summary: 'سجّل 620 ج.م لـسلمى الشرقاوي — كاش — جلسة 26 ديسمبر — 10:00 ص',
+        details: { bookingId: 'BK-0001', paymentId: 'PAY-0001', amount: 620, method: 'CASH', employeeShare: 434, adminShare: 186 } },
+      { logId: 'LOG-2', at: '2026-12-26T20:38:12', actor: 'gmail2@gmail.com', actorName: 'ياسمين', role: 'EMPLOYEE',
+        action: 'updateBooking', actionAr: 'عدّل جلسة', target: 'session', targetId: 'BK-0002',
+        summary: 'عدّل جلسة منة الله سامي — الحالة لسه جاي بقى تم',
+        details: { bookingId: 'BK-0002', changes: [{ field: 'الحالة', from: 'لسه جاي', to: 'تم' }] } },
+      { logId: 'LOG-3', at: '2026-12-26T19:55:03', actor: 'gmail2@gmail.com', actorName: 'ياسمين', role: 'EMPLOYEE',
+        action: 'addBooking', actionAr: 'أضاف جلسة', target: 'session', targetId: 'BK-0003',
+        summary: 'أضاف جلسة ليوسف إبراهيم — 27 ديسمبر — 5:15 م — 250 ج.م',
+        details: { bookingId: 'BK-0003', patient: 'يوسف إبراهيم', amount: 250, roomId: 'R1', employeeId: 'EMP-A' } },
+      { logId: 'LOG-4', at: '2026-12-26T18:20:44', actor: 'petupiieo@gmail.com', actorName: 'ياسين', role: 'ADMIN',
+        action: 'addExpense', actionAr: 'سجّل مصروف', target: 'expense', targetId: 'EXP-0001',
+        summary: 'سجّل مصروف كهربا — مرافق — 300 ج.م',
+        details: { expenseId: 'EXP-0001', date: '2026-12-26', item: 'كهربا', category: 'مرافق', amount: 300 } },
+      { logId: 'LOG-5', at: '2026-12-26T18:02:10', actor: 'petupiieo@gmail.com', actorName: 'ياسين', role: 'ADMIN',
+        action: 'unpayBooking', actionAr: 'شال دفع', target: 'payment', targetId: 'BK-0004',
+        summary: 'شال الدفع عن جلسة أميرة فتحي — كان 250 ج.م',
+        details: { bookingId: 'BK-0004', removedRows: 1, removedTotal: 250 } }
+    ]
+  };
+
   // Arabic counts a noun differently at one, two, three to ten, and eleven and up. "1 حجوزات" is the kind of thing that
   // makes a screen look careless, so the count and the word are chosen together in one place.
   function counted(n, forms) {
@@ -98,6 +126,8 @@ window.Data = (function () {
     // A package is 2, 4 or 8 sessions, priced at the sale, three months or open.
     sellPackage: function (p) { return call('sellPackage', p || {}); },
     packages: function (patientCode) { return call('packages', { patientCode: patientCode || '' }); },
+    // سجل التحركات: every change in the app, newest first. The admin's screen; the backend refuses an employee.
+    activity: function () { return isDemo() ? Promise.resolve(DEMO_ACTIVITY) : call('activity', {}); },
     signOut: clearToken,
     me: function () { return isDemo() ? Promise.resolve({ role: DEMO.scope }) : call('whoami', {}); },
     dashboard: function () { return isDemo() ? Promise.resolve(DEMO) : call('dashboard', {}); },
