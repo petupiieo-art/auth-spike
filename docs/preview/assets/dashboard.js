@@ -13,9 +13,10 @@
   function dateLabel(iso) { var p = parts(iso); return p.d ? p.d + ' ' + (MONTHS[p.m - 1] || '') + ' ' + p.y : ''; }
   function dayOf(iso) { var p = parts(iso); return p.d ? DAYS[new Date(p.y + '-' + ('0' + p.m).slice(-2) + '-' + ('0' + p.d).slice(-2) + 'T12:00:00').getDay()] : ''; }
   function clock(hhmm) {
-    var p = String(hhmm || '').split(':');
-    var h = Number(p[0]);
-    if (!p.length || isNaN(h)) return '';
+    var raw = String(hhmm === undefined || hhmm === null ? '' : hhmm).trim();
+    if (!raw || raw.indexOf(':') === -1) return '';
+    var p = raw.split(':'), h = Number(p[0]);
+    if (isNaN(h)) return '';
     var suffix = h < 12 ? 'ص' : 'م';
     var h12 = h % 12; if (h12 === 0) h12 = 12;
     return h12 + ':' + p[1] + ' ' + suffix;
@@ -103,7 +104,7 @@
           ? '<span class="paid">مدفوع</span>'
           : '<span class="unpaid">لسه</span>';
         return '<div class="row">' +
-          '<div class="when"><b class="tnum">' + esc(clock(x.time)) + '</b><span>' + esc(relative(x.date, d.today)) + '</span></div>' +
+          '<div class="when"><b class="tnum">' + esc(clock(x.time) || 'بدون وقت') + '</b><span>' + esc(relative(x.date, d.today)) + '</span></div>' +
           '<div class="who"><b>' + esc(x.client || 'بدون اسم') + '</b><span>' + esc(x.room || '') + '</span></div>' +
           '<div class="amt tnum">' + esc(egp(x.amount)) + paid + '</div></div>';
       }).join('');

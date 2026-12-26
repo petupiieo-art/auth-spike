@@ -78,11 +78,13 @@ function makeCtx(sheetsInit, props, opts) {
     getLastColumn: () => rows.reduce((n, r) => Math.max(n, r.length), 0),
     getRange: (r, c, nr, nc) => ({
       setNumberFormat() { return this; },
-      setValue(v) { rows[r-1][c-1] = v; return this; },
+      // Sheets keeps a cell whose text was written with a leading apostrophe as that text, without the marker.
+      setValue(v) { rows[r-1][c-1] = typeof v === 'string' && v.charAt(0) === "'" ? v.slice(1) : v; return this; },
       getValues() { const out = []; for (let i = 0; i < (nr || 1); i++) { const row = rows[r-1+i] || []; const line = [];
         for (let j = 0; j < (nc || 1); j++) line.push(row[c-1+j] === undefined ? '' : row[c-1+j]); out.push(line); } return out; },
       setValues(v) { for (let i = 0; i < v.length; i++) { const ri = r-1+i; if (!rows[ri]) rows[ri] = [];
-        for (let j = 0; j < v[i].length; j++) rows[ri][c-1+j] = v[i][j]; } return this; }
+        for (let j = 0; j < v[i].length; j++) { const cell = v[i][j];
+          rows[ri][c-1+j] = typeof cell === 'string' && cell.charAt(0) === "'" ? cell.slice(1) : cell; } } return this; }
     })
   });
   const wrapped = {};
@@ -146,8 +148,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '8c2e99554bcaedb3c8afac31447d2e630eaa37f8b19f7a7657c569f13909b617';
-const EXPECTED_VERSION = 'auth-spike-r12';
+const EXPECTED_SHA = 'f2f82d81a6dd2f4b09de6813d09fd81ca4ad92892d3041d421a974bfbdfcfb50';
+const EXPECTED_VERSION = 'auth-spike-r13';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'

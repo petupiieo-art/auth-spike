@@ -396,11 +396,22 @@ function storeNextBookingId_(rows) {
   throw fail_('BUSY');
 }
 
+// A date or a time has to land in the sheet as the text that was typed. Written as a plain string, Sheets turns
+// "14:00" into a time value and hands it back as a Date, which is then read in another timezone: a booking typed at
+// 14:00 came back as 16:00. The leading apostrophe tells Sheets it is text, and it is not part of the value.
+function storeAsText_(header, value) {
+  if (header !== 'Date' && header !== 'Time') return value;
+  if (value === '' || value === null || value === undefined) return '';
+  return "'" + String(value);
+}
+
 function storeAppend_(key, obj) {
   var def = STORE_TABS[key], sh = storeSheet_(def[0]);
   var width = sh.getLastColumn();
   var header = sh.getRange(1, 1, 1, width).getValues()[0].map(function (x) { return String(x).trim(); });
-  var row = header.map(function (h) { return Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : ''; });
+  var row = header.map(function (h) {
+    return storeAsText_(h, Object.prototype.hasOwnProperty.call(obj, h) ? obj[h] : '');
+  });
   sh.getRange(sh.getLastRow() + 1, 1, 1, width).setValues([row]);
 }
 
@@ -409,6 +420,8 @@ function storeUpdate_(key, rowIndex, obj) {
   var width = sh.getLastColumn();
   var header = sh.getRange(1, 1, 1, width).getValues()[0].map(function (x) { return String(x).trim(); });
   var current = sh.getRange(rowIndex, 1, 1, width).getValues()[0];
-  header.forEach(function (h, i) { if (Object.prototype.hasOwnProperty.call(obj, h)) current[i] = obj[h]; });
+  header.forEach(function (h, i) {
+    if (Object.prototype.hasOwnProperty.call(obj, h)) current[i] = storeAsText_(h, obj[h]);
+  });
   sh.getRange(rowIndex, 1, 1, width).setValues([current]);
 }
