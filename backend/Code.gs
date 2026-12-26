@@ -56,7 +56,7 @@
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r33';
+var CODE_VERSION = 'auth-spike-r34';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -77,7 +77,8 @@ var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet ed
 // The activity log is written from that same place (doPost), so a new write cannot forget to be logged.
 var WRITE_ACTIONS = {
   addBooking: 1, updateBooking: 1, payBooking: 1, unpayBooking: 1, sellPackage: 1, addExpense: 1,
-  setShares: 1, setupExpenses: 1, setupLog: 1, backfillPatients: 1, backfillPayments: 1, migratePatientCodes: 1
+  setShares: 1, setupExpenses: 1, setupLog: 1, backfillPatients: 1, backfillPayments: 1, migratePatientCodes: 1,
+  updatePatient: 1
 };
 
 var POLICY = {
@@ -102,6 +103,8 @@ var POLICY = {
   packages: ['ADMIN', 'EMPLOYEE'],
   patients:   ['ADMIN', 'EMPLOYEE'],
   patientSearch: ['ADMIN', 'EMPLOYEE'],
+  patientCard: ['ADMIN', 'EMPLOYEE'],
+  updatePatient: ['ADMIN', 'EMPLOYEE'],
   myClients:  ['EMPLOYEE'],
   getClient:  ['ADMIN', 'EMPLOYEE'],
   allClients: ['ADMIN']
@@ -514,6 +517,12 @@ function route_(action, payload, user) {
 
     case 'patientSearch':   // a code matches exactly, a name comes back as a list to pick from
       return { results: storePatientSearch_(user, payload.q) };
+
+    case 'patientCard':     // one patient: their sessions, their packages, their own figures
+      return storePatientCard_(user, payload);
+
+    case 'updatePatient':   // the name and the phone, and nothing else
+      return storeUpdatePatient_(user, payload);
 
     case 'backfillPatients':
       return storeBackfillPatients_(user);

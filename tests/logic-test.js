@@ -165,8 +165,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = '1e72d02d8d8f40f9756d4957d74d7a0c93a50959c41bcc651c1747d35cdffd80';
-const EXPECTED_VERSION = 'auth-spike-r33';
+const EXPECTED_SHA = 'ee0fb58c0c3135bcefe5d766e4a9d65e57235089eb54f5a8a881954137d90551';
+const EXPECTED_VERSION = 'auth-spike-r34';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -1638,6 +1638,78 @@ t('setupLog makes the tab once and says so in the log', () => {
   return r.ok && r.data.tab === LOGTAB && r.data.rows === 0
     && JSON.stringify(r.data.headers) === JSON.stringify(LOG_HEAD)
     && logField(e, lastLog(e), 'Action') === 'setupLog';
+});
+
+// ---- One patient, opened: their sessions, their money, and only their own ----
+G('25 One patient can be opened, corrected, and is never another employee\'s');
+const BOOK_PC = () => [BOOK_HEAD,
+  BOOK({ BookingID:'B1', Date:cairoIso(0), Time:'11:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'منة الله', Status:'COMPLETED', Amount:250, Paid:'TRUE', PatientCode:'PT-0001' }),
+  BOOK({ BookingID:'B2', Date:cairoIso(1), Time:'12:00', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'منة الله', Status:'SCHEDULED', Amount:250, Paid:'FALSE', PatientCode:'PT-0001' }),
+  BOOK({ BookingID:'B3', Date:cairoIso(0), Time:'13:00', RoomID:'R2', EmployeeID:'EMP-B', ClientName:'سلمى', Status:'SCHEDULED', Amount:400, Paid:'FALSE', PatientCode:'PT-0005' })];
+const cardEnv = () => bookEnv({ store: STORE({ bookings: BOOK_PC() }) });
+const patRow = (e, code) => e.store.Patients.slice(1).filter(r => String(r[0]).trim() === code)[0] || [];
+
+t('a patient card carries their sessions, their money and their packages', () => {
+  const r = call(cardEnv(), 'patientCard', { code: 'PT-0001' }, 'tok-admin');
+  const d = r.data;
+  return r.ok && d.patientCode === 'PT-0001' && d.name === 'منة الله'
+    && d.sessionCount === 2 && d.completedCount === 1 && d.paidTotal === 250
+    && d.sessions.length === 2 && d.sessions[0].date === cairoIso(1) && d.sessions[0].status === 'SCHEDULED'
+    && Array.isArray(d.packages);
+});
+t('an employee opens their own patient', () => {
+  const r = call(cardEnv(), 'patientCard', { code: 'PT-0001' }, 'tok-emp');
+  return r.ok && r.data.patientCode === 'PT-0001';
+});
+t('an employee opening another employee\'s code gets NOT_FOUND, the same as a code that does not exist', () => {
+  const e = cardEnv();
+  const theirs = call(e, 'patientCard', { code: 'PT-0005' }, 'tok-emp');
+  const nowhere = call(e, 'patientCard', { code: 'PT-9999' }, 'tok-emp');
+  return code(theirs) === 'NOT_FOUND' && code(nowhere) === 'NOT_FOUND' && theirs.data === undefined;
+});
+t('the card never carries another employee\'s sessions', () => {
+  const d = call(cardEnv(), 'patientCard', { code: 'PT-0001' }, 'tok-emp').data;
+  return d.sessions.every(x => x.employeeId === 'EMP-A');
+});
+t('a name and a phone are corrected, and the code and the owner stay as they were', () => {
+  const e = cardEnv();
+  const r = call(e, 'updatePatient', { code: 'PT-0001', name: 'منة الله سامي', phone: '01001234567' }, 'tok-emp');
+  const row = patRow(e, 'PT-0001');
+  return r.ok && String(row[1]) === 'منة الله سامي' && String(row[2]) === '01001234567'
+    && String(row[0]) === 'PT-0001' && String(row[3]) === 'EMP-A' && r.data.name === 'منة الله سامي';
+});
+t('the correction is logged field by field, under the person who made it', () => {
+  const e = cardEnv();
+  call(e, 'updatePatient', { code: 'PT-0001', name: 'منة الله سامي' }, 'tok-emp');
+  const row = lastLog(e);
+  const d = JSON.parse(logField(e, row, 'Details'));
+  const name = (d.changes || []).filter(c => c.field === 'الاسم')[0];
+  return logField(e, row, 'Action') === 'updatePatient' && logField(e, row, 'Actor') === 'gmail2@gmail.com'
+    && !!name && name.from === 'منة الله' && name.to === 'منة الله سامي';
+});
+t('an employee cannot edit another employee\'s patient, and nothing is written', () => {
+  const e = cardEnv();
+  const before = JSON.stringify(e.store.Patients);
+  const r = call(e, 'updatePatient', { code: 'PT-0005', name: 'اسم تاني' }, 'tok-emp');
+  return code(r) === 'NOT_FOUND' && JSON.stringify(e.store.Patients) === before;
+});
+t('the admin can correct any patient', () => {
+  const e = cardEnv();
+  const r = call(e, 'updatePatient', { code: 'PT-0005', phone: '01112223344' }, 'tok-admin');
+  return r.ok && String(patRow(e, 'PT-0005')[2]) === '01112223344';
+});
+t('an empty name is refused, and nothing is written', () => {
+  const e = cardEnv();
+  const before = JSON.stringify(e.store.Patients);
+  return code(call(e, 'updatePatient', { code: 'PT-0001', name: '  ' }, 'tok-emp')) === 'BAD_PATIENT'
+    && JSON.stringify(e.store.Patients) === before;
+});
+t('a phone that is not a phone is refused', () => {
+  const e = cardEnv();
+  return code(call(e, 'updatePatient', { code: 'PT-0001', phone: 'اتصل بي بعدين' }, 'tok-emp')) === 'BAD_PHONE';
+});
+t('a card for a missing patient is NOT_FOUND, not an empty card', () => {
+  return code(call(cardEnv(), 'patientCard', { code: 'PT-9999' }, 'tok-admin')) === 'NOT_FOUND';
 });
 
 // ---- Report ----

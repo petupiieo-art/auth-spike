@@ -1839,3 +1839,81 @@ function storeLogChangesText_(changes) {
     return c.field + ' ' + (c.from || 'فاضي') + ' بقى ' + (c.to || 'فاضي');
   }).join('، ');
 }
+
+/* ---------- one patient, opened: their sessions, their packages, and the two fields that can be corrected ---------- */
+
+// The card behind one patient. Scoped exactly like every other read: an employee opening a code that is not theirs
+// gets NOT_FOUND, the same answer as a code that does not exist, so the screen can never confirm that it exists.
+function storePatientCard_(user, payload) {
+  var code = String((payload && payload.code) || '').trim();
+  if (!code) throw fail_('BAD_PATIENT');
+  var patient = storePatientByCode_(user, code);
+  if (!patient) throw fail_('NOT_FOUND');
+  var staff = storeRows_('staff'), rooms = storeRows_('rooms');
+  var number = storePatientNumber_(patient.PatientCode);
+  var mine = storeBookingRows_(staff).filter(function (b) {
+    return storePatientNumber_(b.PatientCode) === number;
+  });
+  mine.sort(function (a, b) {
+    var da = storeIso_(a.Date), db = storeIso_(b.Date);
+    if (da !== db) return da < db ? 1 : -1;
+    return storeHhmm_(a.Time) < storeHhmm_(b.Time) ? 1 : -1;
+  });
+  var sessions = [], completed = 0, paidTotal = 0;
+  mine.forEach(function (b) {
+    var status = storeStatus_(b.Status);
+    if (status === 'COMPLETED') completed++;
+    if (storeBool_(b.Paid)) paidTotal = Math.round((paidTotal + storeMoney_(b.Amount)) * 100) / 100;
+    if (sessions.length < 60) {
+      sessions.push({
+        bookingId: String(b.BookingID || '').trim(), date: storeIso_(b.Date), time: storeHhmm_(b.Time),
+        durationMin: storeNum_(b.DurationMin), room: (storeRoom_(rooms, b.RoomID) || {}).Name || String(b.RoomID || ''),
+        employeeId: String(b.EmployeeID || '').trim(), employeeName: (storeStaff_(staff, b.EmployeeID) || {}).Name || '',
+        status: status, amount: storeMoney_(b.Amount), paid: storeBool_(b.Paid),
+        method: String(b.Method || '').trim(), packageId: String(b.PackageID || '').trim()
+      });
+    }
+  });
+  var packages = [];
+  try {
+    packages = storePackages_(user, { patientCode: patient.PatientCode }).packages || [];
+  } catch (x) { packages = []; }        // a package tab that is not there yet must not hide the patient
+  var out = storePatientOut_(patient, user.role === 'ADMIN');
+  out.sessions = sessions;
+  out.sessionCount = mine.length;
+  out.completedCount = completed;
+  out.paidTotal = paidTotal;
+  out.packages = packages;
+  out.lastVisit = '';
+  for (var i = 0; i < mine.length; i++) {
+    if (storeStatus_(mine[i].Status) === 'COMPLETED') { out.lastVisit = storeIso_(mine[i].Date); break; }
+  }
+  return out;
+}
+
+// A patient's name and phone, corrected. Nothing else about a patient is editable here: the code is what the sessions
+// point at, and the owner is what keeps one employee's list theirs, so neither is a field on this form.
+function storeUpdatePatient_(user, payload) {
+  var code = String((payload && payload.code) || '').trim();
+  if (!code) throw fail_('BAD_PATIENT');
+  var patient = storePatientByCode_(user, code);
+  if (!patient) throw fail_('NOT_FOUND');
+  var name = payload && payload.name !== undefined ? String(payload.name || '').trim() : String(patient.Name || '').trim();
+  var phone = payload && payload.phone !== undefined ? String(payload.phone || '').trim() : String(patient.Phone || '').trim();
+  if (!name) throw fail_('BAD_PATIENT');
+  if (phone && !/^[0-9+\-\s()]{5,20}$/.test(phone)) throw fail_('BAD_PHONE');
+  var wasName = String(patient.Name || '').trim(), wasPhone = String(patient.Phone || '').trim();
+  if (name !== wasName || phone !== wasPhone) {
+    storeUpdate_('patients', patient._row, { Name: name, Phone: phone });
+    storeCacheBust_();
+  }
+  var changes = [];
+  if (name !== wasName) changes.push({ field: 'الاسم', from: wasName, to: name });
+  if (phone !== wasPhone) changes.push({ field: 'التليفون', from: wasPhone, to: phone });
+  storeLog_(user, {
+    action: 'updatePatient', target: 'patient', targetId: String(patient.PatientCode || '').trim(),
+    summary: 'عدّل بيانات ' + wasName + ' — ' + storeLogChangesText_(changes),
+    details: { patientCode: String(patient.PatientCode || '').trim(), changes: changes }
+  });
+  return storePatientCard_(user, { code: patient.PatientCode });
+}
