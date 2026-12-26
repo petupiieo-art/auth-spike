@@ -42,6 +42,7 @@
   }
 
   function errText(code) {
+    if (code === 'NOT_LINKED') return 'حسابك مش مربوط بموظف. كلّم المدير يربط حسابك بموظف في شيت الموظفين.';
     if (code === 'BOOKING_CLASH') return 'الميعاد ده محجوز بالفعل — غيّر الوقت أو الغرفة.';
     if (code === 'BAD_BOOKING') return 'راجع البيانات: الغرفة واسم العميل مطلوبين، والوقت مطلوب للحجز الجديد.';
     if (code === 'NOT_FOUND') return 'الحجز ده مش موجود أو مش بتاعك.';
@@ -224,7 +225,7 @@
     Data.me().then(function (who) {
       state.admin = who.role === 'ADMIN';
       state.today = new Date().toLocaleDateString('en-CA');
-      el('meName').textContent = who.email ? String(who.email).split('@')[0] : 'ميعاد';
+      el('meName').textContent = (who && String(who.name || '').trim()) || (who.email ? String(who.email).split('@')[0] : 'ميعاد');
       el('meRole').textContent = state.admin ? 'مدير المركز' : 'موظف';
       if (Data.isDemo()) {
         el('demoChip').className = 'chip amber';

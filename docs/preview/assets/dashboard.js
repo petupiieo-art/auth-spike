@@ -41,6 +41,7 @@
   }
 
   function errorText(code) {
+    if (code === 'NOT_LINKED') return ['حسابك مش مربوط بموظف.', 'كلّم المدير يربط حسابك بموظف في شيت الموظفين، وبعدها ادخل تاني.'];
     if (code === 'NOT_AUTHORIZED') return ['الحساب ده مش مسجل في النظام.', 'كلّم المدير يضيفك بالحساب ده، وبعدها ادخل تاني.'];
     if (code === 'STORE_NOT_READY') return ['قاعدة بيانات المركز لسه مش متظبطة.', 'ملف البيانات أو أحد تبويباته ناقص. كلّم المدير.'];
     if (code === 'USER_CONFIG_ERROR' || code === 'ROLE_INVALID' || code === 'EMPLOYEE_ID_MISSING') return ['في مشكلة في إعدادات حسابك.', 'كلّم المدير يظبط صلاحيتك أو رقم الموظف.'];
