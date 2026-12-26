@@ -65,6 +65,7 @@
       if (chip) chip.className = 'chip amber';
     }
 
+    if (window.Data.showAdminTabs) Data.showAdminTabs(admin);
     el('meName').textContent = me.name || 'ميعاد';
     el('meRole').textContent = admin ? 'مدير المركز' : ('موظف' + (me.room ? ' · ' + me.room : ''));
     el('dayLabel').textContent = (d.weekday ? d.weekday + ' ' : '') + dateLabel(d.today);

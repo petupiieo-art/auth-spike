@@ -301,6 +301,7 @@
       state.today = new Date().toLocaleDateString('en-CA');
       el('meName').textContent = (who && String(who.name || '').trim()) || (who.email ? String(who.email).split('@')[0] : 'ميعاد');
       el('meRole').textContent = state.admin ? 'مدير المركز' : 'موظف';
+      if (window.Data.showAdminTabs) Data.showAdminTabs(state.admin);
       if (Data.isDemo()) {
         el('demoChip').className = 'chip amber';
         state.today = '2026-12-26';

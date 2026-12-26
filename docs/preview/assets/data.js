@@ -77,6 +77,13 @@ window.Data = (function () {
 
   return {
     isDemo: isDemo,
+    // The two money screens belong to the admin. The pages themselves refuse an employee too; this only keeps the
+    // tabs out of his way.
+    showAdminTabs: function (admin) {
+      Array.prototype.forEach.call(document.querySelectorAll('.admin-only'), function (a) {
+        if (admin) a.classList.remove('hidden'); else a.classList.add('hidden');
+      });
+    },
     counted: counted,
     hasToken: function () { return !!token(); },
     // The token is kept only after the backend has accepted it, so a rejected account never looks signed in.
@@ -84,6 +91,10 @@ window.Data = (function () {
     // Patients: a code or a name in, the employee's own matches out. The backend does the scoping, never the page.
     patientSearch: function (q) { return call('patientSearch', { q: q }); },
     patients: function () { return call('patients', {}); },
+    // Expenses and the report: the centre's money, read and written through this one module like everything else.
+    expenses: function (from, to) { return call('expenses', { from: from || '', to: to || '' }); },
+    addExpense: function (p) { return call('addExpense', p || {}); },
+    report: function (from, to) { return call('report', { from: from || '', to: to || '' }); },
     signOut: clearToken,
     me: function () { return isDemo() ? Promise.resolve({ role: DEMO.scope }) : call('whoami', {}); },
     dashboard: function () { return isDemo() ? Promise.resolve(DEMO) : call('dashboard', {}); },
