@@ -169,3 +169,5 @@ main.wrap{max-width:940px; margin:0 auto; padding:16px 16px 34px}
   .signin-title{font-size:26px}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none !important; transition:none !important}}
+
+.loading{padding:22px 15px;text-align:center;font-size:12px;color:var(--ink4)}

@@ -49,6 +49,9 @@ window.Auth = (function () {
   }
 
   function boot() {
+    // This file belongs to the sign-in screen. On any other page it must do nothing at all: it used to redirect to
+    // the app page whenever a token existed, which reloaded the dashboard before it could draw its numbers.
+    if (!document.getElementById('gsi')) return;
     if (!window.CONFIG || /PASTE_/.test(String(window.CONFIG.WEB_APP_URL) + String(window.CONFIG.GOOGLE_CLIENT_ID))) {
       state('الصفحة دي لسه مش موصولة بالسيرفر. جرّب بعد شوية.', 'err');
       return;
