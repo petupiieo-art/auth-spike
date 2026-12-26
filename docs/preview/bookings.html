@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/app.css?v=18">
+<link rel="stylesheet" href="assets/app.css?v=19">
 </head>
 <body class="page-app">
 <header class="topbar">
@@ -73,8 +73,10 @@
         <select class="inp" id="fDur"><option value="30">30 دقيقة</option><option value="45">45 دقيقة</option><option value="60" selected>ساعة</option><option value="90">ساعة ونص</option></select>
       </div>
     </div>
-    <label class="f" for="fClient">اسم العميل</label>
-    <input class="inp" id="fClient" type="text" autocomplete="off" placeholder="مثال: منة الله سامي">
+    <label class="f" for="fClient">المريض — كود أو اسم</label>
+    <input class="inp" id="fClient" type="text" autocomplete="off" placeholder="اكتب الكود مثل PT-0001 أو اكتب الاسم">
+    <div id="pList" class="picks" hidden></div>
+    <div id="pChosen" class="pchosen" hidden></div>
     <div class="two">
       <div><label class="f" for="fRoom">الغرفة</label><select class="inp" id="fRoom"></select></div>
       <div id="empWrap"><label class="f" for="fEmp">الموظف</label><select class="inp" id="fEmp"></select></div>
@@ -108,8 +110,8 @@
   </div>
 </div>
 
-<script src="assets/config.js?v=18"></script>
-<script src="assets/data.js?v=18"></script>
-<script src="assets/bookings.js?v=18"></script>
+<script src="assets/config.js?v=19"></script>
+<script src="assets/data.js?v=19"></script>
+<script src="assets/bookings.js?v=19"></script>
 </body>
 </html>

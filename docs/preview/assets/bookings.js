@@ -8,7 +8,7 @@
   var STATUS_AR = { SCHEDULED: 'محجوز', COMPLETED: 'تم', CANCELLED: 'ملغي', NOSHOW: 'لم يحضر' };
   var STATUS_CLASS = { SCHEDULED: 'st', COMPLETED: 'st done', CANCELLED: 'st cancel', NOSHOW: 'st noshow' };
 
-  var state = { date: '', today: '', data: null, editing: null, admin: false };
+  var state = { date: '', today: '', data: null, editing: null, admin: false, patientCode: '' };
 
   function el(id) { return document.getElementById(id); }
   function num(n) { return Number(n || 0).toLocaleString('en-US'); }
@@ -43,6 +43,8 @@
 
   function errText(code) {
     if (code === 'NOT_LINKED') return 'حسابك مش مربوط بموظف. كلّم المدير يربط حسابك بموظف في شيت الموظفين.';
+    if (code === 'PATIENT_NOT_FOUND') return 'الكود ده مش موجود في مرضاك. اكتب الاسم واختار من القائمة.';
+    if (code === 'PATIENT_AMBIGUOUS') return 'فيه أكتر من مريض بالاسم ده — اختار واحد من القائمة.';
     if (code === 'BOOKING_CLASH') return 'الميعاد ده محجوز بالفعل — غيّر الوقت أو الغرفة.';
     if (code === 'BAD_BOOKING') return 'راجع البيانات: الغرفة واسم العميل مطلوبين، والوقت مطلوب للحجز الجديد.';
     if (code === 'NOT_FOUND') return 'الحجز ده مش موجود أو مش بتاعك.';
@@ -94,7 +96,8 @@
       var paid = b.paid ? '<span class="paid">مدفوع</span>' : '<span class="unpaid">لسه</span>';
       return '<div class="row" data-i="' + i + '">' +
         '<div class="when"><b class="tnum">' + esc(clock(b.time) || 'بدون وقت') + '</b><span>' + esc(b.durationMin) + 'د</span></div>' +
-        '<div class="who"><b>' + esc(b.client || 'بدون اسم') + '</b>' + who + '</div>' +
+        '<div class="who"><b>' + esc(b.client || 'بدون اسم') + '</b>' + who +
+          (b.patientCode ? '<span class="tnum pcode">' + esc(b.patientCode) + '</span>' : '') + '</div>' +
         '<div style="text-align:end"><span class="chip ' + (STATUS_CLASS[b.status] || 'st') + '">' + esc(STATUS_AR[b.status] || b.status) + '</span>' +
         '<div class="amt tnum" style="margin-top:4px">' + esc(egp(b.amount)) + paid + '</div></div>' +
         '</div>';
@@ -106,6 +109,51 @@
     return s ? s.name : employeeId;
   }
 
+  // ---- the patient picker: a code matches exactly, a name comes back as a short list to choose from ----
+  var pickTimer = null;
+
+  function clearPicks() {
+    el('pList').hidden = true;
+    el('pList').innerHTML = '';
+  }
+
+  function showChosen(code, name) {
+    var box = el('pChosen');
+    if (!code) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = 'مربوط بـ <b class="tnum">' + esc(code) + '</b> · ' + esc(name || '');
+  }
+
+  function choosePatient(p) {
+    state.patientCode = p.patientCode;
+    el('fClient').value = p.name;
+    showChosen(p.patientCode, p.name);
+    clearPicks();
+  }
+
+  function searchPatients(q) {
+    Data.patientSearch(q).then(function (d) {
+      var list = (d && d.results) || [];
+      if (!list.length) {
+        el('pList').hidden = false;
+        el('pList').innerHTML = '<div class="pick none">مفيش مريض بالاسم ده عندك — لو حفظت، هيتسجل باسم جديد.</div>';
+        return;
+      }
+      el('pList').hidden = false;
+      el('pList').innerHTML = list.map(function (p, i) {
+        var owner = p.employeeId ? ' · ' + esc(nameOf(p.employeeId)) : '';
+        return '<button type="button" class="pick" data-pick="' + i + '"><b>' + esc(p.name) + '</b>' +
+          '<span class="tnum">' + esc(p.patientCode) + owner + '</span></button>';
+      }).join('');
+      Array.prototype.forEach.call(el('pList').querySelectorAll('[data-pick]'), function (b) {
+        b.addEventListener('click', function () { choosePatient(list[Number(b.getAttribute('data-pick'))]); });
+      });
+    }).catch(function (e) {
+      if (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN') { Data.signOut(); location.replace(window.CONFIG.SIGNIN_PAGE); return; }
+      clearPicks();
+    });
+  }
+
   function openSheet(booking) {
     state.editing = booking || null;
     say('');
@@ -114,6 +162,9 @@
     el('fTime').value = booking ? booking.time : '';
     el('fDur').value = String(booking ? booking.durationMin : 60);
     el('fClient').value = booking ? booking.client : '';
+    state.patientCode = booking ? (booking.patientCode || '') : '';
+    clearPicks();
+    showChosen(state.patientCode, booking ? booking.client : '');
     el('fAmount').value = booking ? booking.amount : '';
     el('fPaid').value = booking && booking.paid ? '1' : '';
     el('fMethod').value = booking && booking.method ? booking.method : 'CASH';
@@ -165,6 +216,7 @@
       time: el('fTime').value,
       durationMin: Number(el('fDur').value),
       clientName: el('fClient').value.trim(),
+      patientCode: state.patientCode || '',
       roomId: el('fRoom').value,
       amount: Number(el('fAmount').value || 0),
       paid: el('fPaid').value === '1',
@@ -197,6 +249,16 @@
     el('prev').addEventListener('click', function () { load(shift(state.date || state.today, -1)); });
     el('next').addEventListener('click', function () { load(shift(state.date || state.today, 1)); });
     el('add').addEventListener('click', function () { openSheet(null); });
+    // Typing searches his own patients: a code matches exactly, a name comes back as a list. Changing the text
+    // drops the link, so a session can never carry a code the name no longer matches.
+    el('fClient').addEventListener('input', function () {
+      var q = el('fClient').value.trim();
+      state.patientCode = '';
+      showChosen('', '');
+      if (pickTimer) clearTimeout(pickTimer);
+      if (q.length < 2) { clearPicks(); return; }
+      pickTimer = setTimeout(function () { searchPatients(q); }, 250);
+    });
     el('closeSheet').addEventListener('click', closeSheet);
     el('cancelSheet').addEventListener('click', closeSheet);
     el('save').addEventListener('click', save);

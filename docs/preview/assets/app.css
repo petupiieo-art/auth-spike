@@ -226,3 +226,14 @@ label.f{display:block;font-size:11.5px;color:var(--ink3);margin:11px 0 4px}
 .paidline{background:#F1F7F5;border:1px solid #DCE9E5;border-radius:12px;padding:10px 12px;margin:2px 0 8px;
   color:#0E5A50;font-weight:600;font-size:13px;direction:rtl;text-align:right}
 .btn.small{width:auto;padding:8px 14px;font-size:13px}
+
+/* the patient picker: what a name search finds, and the code a session is tied to */
+.picks{margin:6px 0 2px;display:flex;flex-direction:column;gap:6px}
+.pick{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:start;
+  background:#fff;border:1px solid var(--line,#e2e8e6);border-radius:12px;padding:10px 12px;font:inherit;color:inherit;cursor:pointer}
+.pick b{font-weight:600}
+.pick span{color:var(--muted,#6b7c78);font-size:13px}
+.pick.none{display:block;background:transparent;border-style:dashed;color:var(--muted,#6b7c78);cursor:default;font-size:13px}
+.pchosen{margin:6px 0 2px;font-size:13px;color:var(--muted,#6b7c78)}
+.pchosen b{color:inherit}
+.pcode{display:block;font-size:11px;color:var(--muted,#6b7c78)}

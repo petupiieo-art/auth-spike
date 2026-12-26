@@ -81,6 +81,9 @@ window.Data = (function () {
     hasToken: function () { return !!token(); },
     // The token is kept only after the backend has accepted it, so a rejected account never looks signed in.
     signIn: function (idToken) { setToken(idToken); return call('whoami', {}); },
+    // Patients: a code or a name in, the employee's own matches out. The backend does the scoping, never the page.
+    patientSearch: function (q) { return call('patientSearch', { q: q }); },
+    patients: function () { return call('patients', {}); },
     signOut: clearToken,
     me: function () { return isDemo() ? Promise.resolve({ role: DEMO.scope }) : call('whoami', {}); },
     dashboard: function () { return isDemo() ? Promise.resolve(DEMO) : call('dashboard', {}); },
