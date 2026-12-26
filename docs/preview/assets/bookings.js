@@ -14,7 +14,9 @@
   function num(n) { return Number(n || 0).toLocaleString('en-US'); }
   function egp(n) { return num(n) + ' ج.م'; }
   function clock(hhmm) {
-    var p = String(hhmm || '').split(':'), h = Number(p[0]);
+    var raw = String(hhmm === undefined || hhmm === null ? '' : hhmm).trim();
+    if (!raw || raw.indexOf(':') === -1) return '';
+    var p = raw.split(':'), h = Number(p[0]);
     if (isNaN(h)) return '';
     var s = h < 12 ? 'ص' : 'م', h12 = h % 12; if (h12 === 0) h12 = 12;
     return h12 + ':' + p[1] + ' ' + s;
@@ -80,7 +82,7 @@
       var who = state.admin && b.employeeId ? '<span>' + esc(b.room) + ' · ' + esc(nameOf(b.employeeId)) + '</span>' : '<span>' + esc(b.room) + '</span>';
       var paid = b.paid ? '<span class="paid">مدفوع</span>' : '<span class="unpaid">لسه</span>';
       return '<div class="row" data-i="' + i + '">' +
-        '<div class="when"><b class="tnum">' + esc(clock(b.time)) + '</b><span>' + esc(b.durationMin) + 'د</span></div>' +
+        '<div class="when"><b class="tnum">' + esc(clock(b.time) || 'بدون وقت') + '</b><span>' + esc(b.durationMin) + 'د</span></div>' +
         '<div class="who"><b>' + esc(b.client || 'بدون اسم') + '</b>' + who + '</div>' +
         '<div style="text-align:end"><span class="chip ' + (STATUS_CLASS[b.status] || 'st') + '">' + esc(STATUS_AR[b.status] || b.status) + '</span>' +
         '<div class="amt tnum" style="margin-top:4px">' + esc(egp(b.amount)) + paid + '</div></div>' +
