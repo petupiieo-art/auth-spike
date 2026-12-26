@@ -8,6 +8,8 @@
   var STATUS_AR = { SCHEDULED: 'محجوز', COMPLETED: 'تم', CANCELLED: 'ملغي', NOSHOW: 'لم يحضر' };
   var STATUS_CLASS = { SCHEDULED: 'st', COMPLETED: 'st done', CANCELLED: 'st cancel', NOSHOW: 'st noshow' };
 
+  var PRICE_MSG = 'السعر مطلوب — اكتب سعر الجلسة في خانة «السعر (ج.م)»، أو 0 لو الجلسة ببلاش.';
+
   var state = { date: '', today: '', data: null, editing: null, admin: false, patientCode: '' };
 
   function el(id) { return document.getElementById(id); }
@@ -47,6 +49,7 @@
     if (code === 'PATIENT_AMBIGUOUS') return 'فيه أكتر من مريض بالاسم ده — اختار واحد من القائمة.';
     if (code === 'BOOKING_CLASH') return 'الميعاد ده محجوز بالفعل — غيّر الوقت أو الغرفة.';
     if (code === 'BAD_BOOKING') return 'راجع البيانات: الغرفة واسم العميل مطلوبين، والوقت مطلوب للحجز الجديد.';
+    if (code === 'PRICE_REQUIRED') return PRICE_MSG;
     if (code === 'NOT_FOUND') return 'الحجز ده مش موجود أو مش بتاعك.';
     if (code === 'STORE_NOT_READY') return 'قاعدة بيانات المركز لسه مش متظبطة.';
     if (code === 'BUSY') return 'في حد بيحفظ في نفس اللحظة. جرّب تاني.';
@@ -211,6 +214,12 @@
   function closeSheet() { el('sheet').className = 'sheet'; state.editing = null; }
 
   function save() {
+    // An empty price is refused here, before anything is sent: the sheet must never record a zero nobody typed.
+    if (String(el('fAmount').value).trim() === '') {
+      say(PRICE_MSG);
+      el('fAmount').focus();
+      return;
+    }
     var payload = {
       date: state.date,
       time: el('fTime').value,
