@@ -139,7 +139,10 @@
       var list = (d && d.results) || [];
       if (!list.length) {
         el('pList').hidden = false;
-        el('pList').innerHTML = '<div class="pick none">مفيش مريض بالاسم ده عندك — لو حفظت، هيتسجل باسم جديد.</div>';
+        // A number is a code, so say the code is not there. Only a name is offered as a new patient.
+        el('pList').innerHTML = /^\d+$/.test(q)
+          ? '<div class="pick none">الكود ده مش موجود عندك — راجع الرقم، أو اكتب الاسم.</div>'
+          : '<div class="pick none">مفيش مريض بالاسم ده عندك — لو حفظت، هيتسجل باسم جديد.</div>';
         return;
       }
       el('pList').hidden = false;
