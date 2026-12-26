@@ -69,6 +69,31 @@
     if (window.Data.showAdminTabs) Data.showAdminTabs(state.admin);
   }
 
+  // What was saved, in the values the person typed, for the confirmation card.
+  function describeRow(row) {
+    if (!row) return '';
+    var bits = [row.client || 'بدون اسم'];
+    if (row.date) bits.push(shortDate(row.date));
+    if (row.time) bits.push(clock(row.time));
+    if (row.packageId) bits.push('من باكدج');
+    else if (row.amount) bits.push(egp(row.amount));
+    bits.push(STATUS_AR[row.status] || row.status);
+    if (row.paid) bits.push('مدفوع');
+    return bits.join(' · ');
+  }
+
+  // «شوفه في القايمة»: scrolls to that row and marks it, so the saved thing is found, not hunted.
+  function showRow(bookingId) {
+    if (!state.data) return;
+    var list = state.data.bookings || [], at = -1, i;
+    for (i = 0; i < list.length; i++) { if (list[i].bookingId === bookingId) { at = i; break; } }
+    if (at < 0) return;
+    var row = document.querySelector('#list .row[data-i="' + at + '"]');
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    row.className = row.className.replace(' flash', '') + ' flash';
+  }
+
   // The server sends the row it wrote, so the day is patched rather than fetched all over again.
   function patchDay(row) {
     if (!state.data || !row) { return load(state.date); }
@@ -94,15 +119,21 @@
     var b = state.data.bookings[Number(button.getAttribute('data-i'))];
     if (!b) return;
     var kind = button.getAttribute('data-act');
+    var card = Saved.begin(kind === 'attend' ? 'تسجيل حضور ' + (b.client || 'الجلسة') : 'تسجيل ' + egp(b.amount) + ' مدفوعة');
     Quick.tap(kind, b, {
       label: kind === 'attend' ? 'تم تسجيل حضور ' + (b.client || 'الجلسة') : 'تم تسجيل ' + egp(b.amount) + ' مدفوعة',
       apply: function (patch) {
         for (var k in patch) { if (Object.prototype.hasOwnProperty.call(patch, k)) b[k] = patch[k]; }
         render();
       },
-      failed: function (code) { say(errText(code)); },
+      failed: function (code) { Saved.fail(card, { what: describeRow(b), note: errText(code) }); },
       undone: function () { say('رجعت زي ما كانت.'); }
-    }).catch(function () { /* the row is already back and the reason is on screen */ });
+    }).then(function (r) {
+      Saved.ok(card, {
+        what: describeRow(r && r.booking ? r.booking : b),
+        onGo: function () { showRow(b.bookingId); }
+      });
+    }).catch(function () { /* the row is already back and the card says what did not happen */ });
   }
 
   function load(date) {
@@ -333,15 +364,24 @@
       done = Data.addBooking(payload);
     }
     el('save').disabled = true;
+    var card = Saved.begin((state.editing ? 'تعديل ' : 'حجز جديد: ') + (payload.clientName || 'بدون اسم') + ' · ' + shortDate(payload.date) + ' ' + clock(payload.time));
     done.then(function (r) {
       el('save').disabled = false;
       closeSheet();
-      if (r && r.booking) { patchDay(r.booking); return; }
+      if (r && r.booking) {
+        patchDay(r.booking);
+        Saved.ok(card, {
+          what: describeRow(r.booking),
+          onGo: function () { showRow(r.booking.bookingId); }
+        });
+        return;
+      }
+      Saved.ok(card, { what: (payload.clientName || '') + ' · ' + shortDate(payload.date) + ' ' + clock(payload.time) });
       return load(state.date);
     }).catch(function (e) {
       el('save').disabled = false;
       if (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN') { Data.signOut(); location.replace(window.CONFIG.SIGNIN_PAGE); return; }
-      say(errText(e.code));
+      Saved.fail(card, { what: (payload.clientName || '') + ' · ' + shortDate(payload.date) + ' ' + clock(payload.time), note: errText(e.code) });
     });
   }
 
@@ -375,14 +415,20 @@
     el('unpay').addEventListener('click', function () {
       if (!state.editing) return;
       el('unpay').disabled = true;
+      var card = Saved.begin('إلغاء دفعة ' + (state.editing.client || 'الجلسة'));
       Data.unpayBooking({ bookingId: state.editing.bookingId }).then(function (r) {
         el('unpay').disabled = false;
         closeSheet();
-        if (r && r.booking) { patchDay(r.booking); return; }
+        if (r && r.booking) {
+          patchDay(r.booking);
+          Saved.ok(card, { what: describeRow(r.booking), onGo: function () { showRow(r.booking.bookingId); } });
+          return;
+        }
+        Saved.ok(card, { what: state.editing.client || '' });
         return load(state.date);
       }).catch(function (e) {
         el('unpay').disabled = false;
-        say(errText(e.code));
+        Saved.fail(card, { what: state.editing.client || '', note: errText(e.code) });
       });
     });
     el('list').addEventListener('click', function (ev) {

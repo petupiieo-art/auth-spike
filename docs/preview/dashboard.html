@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/app.css?v=28">
+<link rel="stylesheet" href="assets/app.css?v=29">
 </head>
 <body class="page-app">
 <header class="topbar">
@@ -86,9 +86,16 @@
 
   <div id="undo" class="undo hidden"><span id="undoText"></span><button id="undoBtn" type="button">تراجع</button></div>
 
-<script src="assets/config.js?v=28"></script>
-<script src="assets/data.js?v=28"></script>
-<script src="assets/quick.js?v=28"></script>
-<script src="assets/dashboard.js?v=28"></script>
+  <div id="saved" class="saved hidden" role="status" aria-live="polite">
+    <div class="saved-body"><b id="savedTitle"></b><span id="savedWhat"></span><small id="savedNote"></small></div>
+    <button class="saved-go hidden" id="savedGo" type="button"></button>
+    <button class="saved-x" id="savedClose" type="button" aria-label="إغلاق">×</button>
+  </div>
+
+<script src="assets/config.js?v=29"></script>
+<script src="assets/data.js?v=29"></script>
+<script src="assets/saved.js?v=29"></script>
+<script src="assets/quick.js?v=29"></script>
+<script src="assets/dashboard.js?v=29"></script>
 </body>
 </html>

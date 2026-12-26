@@ -77,6 +77,15 @@
     });
   }
 
+  // «شوفه في القايمة»: the new expense, marked, instead of a list to scan.
+  function showExpense(expenseId) {
+    if (!expenseId) return;
+    var row = document.querySelector('#list .row[data-id="' + expenseId + '"]');
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    row.className = row.className.replace(' flash', '') + ' flash';
+  }
+
   function render(d) {
     el('monthCount').textContent = d.count ? Data.counted(d.count, ['مصروف واحد', 'مصروفين', 'مصروفات', 'مصروف']) : 'مفيش مصروفات';
     el('totalBox').innerHTML = '<div class="mcard"><div class="k">إجمالي مصروفات ' + esc(monthLabel(state.month)) + '</div>' +
@@ -88,7 +97,7 @@
       return;
     }
     el('list').innerHTML = d.expenses.map(function (x) {
-      return '<div class="row">' +
+      return '<div class="row" data-id="' + esc(x.expenseId || '') + '">' +
         '<div class="when"><b class="tnum">' + esc(shortDate(x.date)) + '</b><span>' + esc(x.category) + '</span></div>' +
         '<div class="who"><b>' + esc(x.item || x.category) + '</b><span>' + esc(x.notes || '') + '</span></div>' +
         '<div class="amt tnum">' + esc(egp(x.amount)) + '</div>' +
@@ -126,14 +135,20 @@
       notes: el('fNotes').value.trim()
     };
     el('save').disabled = true;
-    Data.addExpense(payload).then(function () {
+    var what = (payload.item || payload.category) + ' · ' + egp(payload.amount) + ' · ' + shortDate(payload.date);
+    var card = Saved.begin(what);
+    Data.addExpense(payload).then(function (row) {
       el('save').disabled = false;
       closeSheet();
+      Saved.ok(card, {
+        what: what,
+        onGo: function () { return load(state.month).then(function () { showExpense(row && row.expenseId); }); }
+      });
       return load(state.month);
     }).catch(function (e) {
       el('save').disabled = false;
       if (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN') { Data.signOut(); location.replace(window.CONFIG.SIGNIN_PAGE); return; }
-      say(errText(e.code));
+      Saved.fail(card, { what: what, note: errText(e.code) });
     });
   }
 

@@ -48,6 +48,15 @@
     });
   }
 
+  // «شوفه في القايمة»: the package just sold, marked.
+  function showPackage(packageId) {
+    if (!packageId) return;
+    var row = document.querySelector('#list .row[data-id="' + packageId + '"]');
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    row.className = row.className.replace(' flash', '') + ' flash';
+  }
+
   function render(list) {
     el('pkgCount').textContent = list.length ? Data.counted(list.length, ['باكدج واحد', 'باكدجين', 'باكدجات', 'باكدج']) : 'مفيش باكدجات';
     if (!list.length) {
@@ -59,7 +68,7 @@
         : p.expired ? '<span class="chip st noshow">منتهي</span>'
         : '<span class="chip st cancel">خلص</span>';
       var when = p.expiresAt ? 'لحد ' + shortDate(p.expiresAt) : 'مفتوح — ملهاش مدة';
-      return '<div class="row">' +
+      return '<div class="row" data-id="' + esc(p.packageId || '') + '">' +
         '<div class="when"><b class="tnum">' + esc(num(p.remaining) + '/' + num(p.size)) + '</b><span>' + esc(egp(p.price)) + '</span></div>' +
         '<div class="who"><b>' + esc(p.patientName || ('مريض ' + p.patientCode)) + '</b><span>' + esc(when) + '</span></div>' +
         '<div style="text-align:end">' + chip + '</div>' +
@@ -142,14 +151,21 @@
       open: el('fValidity').value === 'open'
     };
     el('save').disabled = true;
-    Data.sellPackage(payload).then(function () {
+    var who = (el('fClient').value || '').trim() || 'مريض';
+    var what = who + ' · ' + payload.size + ' جلسات · ' + egp(payload.price) +
+      (payload.open ? ' · مفتوح' : ' · ' + shortDate(payload.purchasedAt));
+    var card = Saved.begin(what);
+    Data.sellPackage(payload).then(function (row) {
       el('save').disabled = false;
       closeSheet();
+      var line = (row && row.patientName ? row.patientName : who) + ' · ' + payload.size + ' جلسات · ' + egp(payload.price) +
+        (row && row.expiresAt ? ' · لحد ' + shortDate(row.expiresAt) : ' · مفتوح — ملهاش مدة');
+      Saved.ok(card, { what: line, onGo: function () { return load().then(function () { showPackage(row && row.packageId); }); } });
       return load();
     }).catch(function (e) {
       el('save').disabled = false;
       if (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN') { Data.signOut(); location.replace(window.CONFIG.SIGNIN_PAGE); return; }
-      say(errText(e.code));
+      Saved.fail(card, { what: what, note: errText(e.code) });
     });
   }
 
