@@ -67,7 +67,7 @@ function clockDate(clock) {
 function makeCtx(sheetsInit, props, opts) {
   opts = opts || {};
   const clock = opts.clock || { t: Date.now() };
-  const sheets = sheetsInit, cache = {}, written = {}, stats = { opens: 0, reads: 0 };
+  const sheets = sheetsInit, cache = {}, written = {}, stats = { opens: 0, reads: 0, fetches: 0 };
   const rangeObj = (name) => ({
     setValues(v) { written[name] = v; return this; }, setNumberFormat() { return this; }, clearDataValidations() { return this; },
     setDataValidation() { return this; }, setNote() { return this; }, setValue() { return this; }
@@ -119,6 +119,7 @@ function makeCtx(sheetsInit, props, opts) {
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => ({ GOOGLE_CLIENT_ID: 'CID', ...props })[k] || null }) },
     // Google's key set is served from here; every other URL is a failure, so any leftover call to Google would show up.
     UrlFetchApp: { fetch: url => {
+      stats.fetches++;
       if (String(url).indexOf('oauth2/v3/certs') !== -1) {
         if (opts.jwksFail) return { getResponseCode: () => 500, getContentText: () => 'unavailable' };
         if (opts.jwksEmpty) return { getResponseCode: () => 200, getContentText: () => '{"keys":[]}' };
@@ -165,8 +166,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = 'ee0fb58c0c3135bcefe5d766e4a9d65e57235089eb54f5a8a881954137d90551';
-const EXPECTED_VERSION = 'auth-spike-r34';
+const EXPECTED_SHA = '9f148abb35f78a6f96f167ec65ecafa73b4d34ad221082ee846e3616a77fb868';
+const EXPECTED_VERSION = 'auth-spike-r35';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -1710,6 +1711,43 @@ t('a phone that is not a phone is refused', () => {
 });
 t('a card for a missing patient is NOT_FOUND, not an empty card', () => {
   return code(call(cardEnv(), 'patientCard', { code: 'PT-9999' }, 'tok-admin')) === 'NOT_FOUND';
+});
+
+// ---- V-01: a stranger cannot make the script call Google on every request ----
+G('26 V-01: the key set is fetched once, not once per request');
+const bogusToken = i => jwt(tk({ sub:'111', email:'gmail2@gmail.com' }), { kid: 'made-up-kid-' + i });
+t('a hundred requests carrying unknown kids cost one key fetch, not a hundred', () => {
+  const e = env([ADMIN(), EMP()]);
+  const before = e.stats.fetches;
+  for (let i = 0; i < 100; i++) {
+    const r = raw(e, JSON.stringify({ action: 'whoami', payload: {}, requestId: 'x' + i, idToken: bogusToken(i) }));
+    if (r.ok || r.error.code !== 'INVALID_TOKEN') return false;   // the answer must stay a refusal
+  }
+  return (e.stats.fetches - before) <= 1;
+});
+t('the same unknown kid a hundred times costs one fetch too', () => {
+  const e = env([ADMIN(), EMP()]);
+  const before = e.stats.fetches;
+  for (let i = 0; i < 100; i++) {
+    raw(e, JSON.stringify({ action: 'whoami', payload: {}, requestId: 'z' + i, idToken: bogusToken(7) }));
+  }
+  return (e.stats.fetches - before) <= 1;
+});
+t('a real token still verifies right after a burst of unknown kids', () => {
+  const e = env([ADMIN(), EMP()]);
+  for (let i = 0; i < 5; i++) {
+    raw(e, JSON.stringify({ action: 'whoami', payload: {}, requestId: 'b' + i, idToken: bogusToken(i) }));
+  }
+  const r = call(e, 'whoami', {}, 'tok-emp');
+  return r.ok && r.data.role === 'EMPLOYEE';
+});
+t('a rotated key is still picked up: once the refetch window passes, a new kid is looked for again', () => {
+  const e = env([ADMIN(), EMP()]);
+  raw(e, JSON.stringify({ action: 'whoami', payload: {}, requestId: 'r1', idToken: bogusToken(1) }));
+  const before = e.stats.fetches;
+  e.clock.t += (e.ctx.JWKS_REFETCH_MIN_SECONDS + 1) * 1000;   // five minutes later
+  raw(e, JSON.stringify({ action: 'whoami', payload: {}, requestId: 'r2', idToken: bogusToken(2) }));
+  return (e.stats.fetches - before) === 1;                     // it did look again
 });
 
 // ---- Report ----

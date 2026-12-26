@@ -56,7 +56,7 @@
  * The canary actions above stay throwaway test code; the dashboard action is the first real product read.
  */
 
-var CODE_VERSION = 'auth-spike-r34';
+var CODE_VERSION = 'auth-spike-r35';
 var SHEET_USERS = 'Users';
 var SHEET_CLIENTS = 'Clients_Canary';
 var USERS_HEADERS = ['Email', 'GoogleSub', 'Role', 'EmployeeID', 'EmploymentStatus', 'AccessStatus'];
@@ -69,6 +69,8 @@ var JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 var JWKS_CACHE_KEY = 'google_jwks_v1';
 var JWKS_TTL_SECONDS = 21600;      // CacheService's maximum: 6 hours
 var NEGATIVE_CACHE_SECONDS = 60;   // how long a rejected token stays rejected without re-checking
+var JWKS_REFETCH_KEY = 'jwksRefetchedAt';   // when the key set was last fetched, so a caller cannot force a fetch each time
+var JWKS_REFETCH_MIN_SECONDS = 300;         // at most one key refetch per five minutes, whatever kid arrives
 var IDENTITY_TTL_SECONDS = 300;    // how long a verified identity is reused
 var AUTHZ_TTL_SECONDS = 10;        // the authorization cache window: a sheet edit lands within 10 seconds
 
@@ -290,6 +292,12 @@ function verifyJwt_(token) {
 
 // Google's public keys, cached for up to 6 hours. Keys unreachable and nothing cached is AUTH_UNAVAILABLE: we fail
 // closed, but we say the dependency is down instead of blaming the caller's token.
+// The key set, and the one refetch a rotation is worth.
+// A kid that is not in the cached set may mean Google rotated its keys, so one refetch is worth doing - but a caller
+// who sends a made-up kid must not be able to make that happen on every request: the fetch costs the script's URL
+// Fetch quota, and a stranger can send a different kid a thousand times a minute. So a refetch happens at most once
+// every JWKS_REFETCH_MIN_SECONDS, tracked in the cache, whatever kid arrives. The answer is unchanged either way:
+// no key means the token is refused (INVALID_TOKEN). V-01: an unauthenticated caller cannot spend the quota.
 function jwksKey_(kid) {
   var cache = CacheService.getScriptCache();
   var keys = null;
@@ -298,10 +306,13 @@ function jwksKey_(kid) {
   if (!keys || !keys.length) keys = fetchJwks_();
   var found = null;
   for (var i = 0; i < keys.length; i++) if (keys[i] && keys[i].kid === kid) found = keys[i];
-  if (!found) {                        // the key may have rotated: refetch once, then give up
-    keys = fetchJwks_();
-    for (var j = 0; j < keys.length; j++) if (keys[j] && keys[j].kid === kid) found = keys[j];
-  }
+  if (found) return found;
+  // Not in the set: refetch only if we have not fetched recently, so a stream of unknown kids cannot cost a call each.
+  var last = 0;
+  try { last = Number(cache.get(JWKS_REFETCH_KEY) || 0) || 0; } catch (x) { last = 0; }
+  if (last && (Date.now() - last) < JWKS_REFETCH_MIN_SECONDS * 1000) return null;
+  keys = fetchJwks_();
+  for (var j = 0; j < keys.length; j++) if (keys[j] && keys[j].kid === kid) found = keys[j];
   return found;
 }
 
@@ -311,7 +322,10 @@ function fetchJwks_() {
   var body;
   try { body = JSON.parse(res.getContentText()); } catch (x) { throw fail_('AUTH_UNAVAILABLE'); }
   if (!body || !body.keys || !body.keys.length) throw fail_('AUTH_UNAVAILABLE');
-  CacheService.getScriptCache().put(JWKS_CACHE_KEY, JSON.stringify({ keys: body.keys }), JWKS_TTL_SECONDS);
+  var cache = CacheService.getScriptCache();
+  cache.put(JWKS_CACHE_KEY, JSON.stringify({ keys: body.keys }), JWKS_TTL_SECONDS);
+  // The moment of the fetch, so jwksKey_ can refuse to fetch again for a while whatever kid a caller sends.
+  cache.put(JWKS_REFETCH_KEY, String(Date.now()), JWKS_TTL_SECONDS);
   return body.keys;
 }
 
