@@ -266,7 +266,13 @@ function storeBookings_(user, dateIso) {
   var staff = storeRows_('staff');
   var list = storeRows_('bookings')
     .filter(function (b) { return storeIso_(b.Date) === date && storeInScope_(user, b); })
-    .sort(function (a, b) { return storeHhmm_(a.Time) < storeHhmm_(b.Time) ? -1 : storeHhmm_(a.Time) > storeHhmm_(b.Time) ? 1 : 0; })
+    // A session with a time comes first, in time order; the imported ones with no time follow, so a day reads in the
+    // order it happened instead of starting with everything the sheet never timed.
+    .sort(function (a, b) {
+      var ta = storeHhmm_(a.Time), tb = storeHhmm_(b.Time);
+      if (!ta !== !tb) return ta ? -1 : 1;
+      return ta < tb ? -1 : ta > tb ? 1 : 0;
+    })
     .map(function (b) { return storeBookingOut_(b, rooms); });
   // The form needs the rooms and the people it may book for; an employee only ever gets themselves.
   return {
@@ -329,7 +335,9 @@ function storeBookingInput_(user, payload, rooms, rows, existing) {
   var date = storeIso_(pick('date', base.Date));
   if (!date) throw fail_('BAD_BOOKING');
   var time = storeHhmm_(pick('time', base.Time));
-  if (!time) throw fail_('BAD_BOOKING');
+  // A session imported from the clinic sheet may have no time on it. Editing one - to mark it paid, say - must not
+  // force a time that was never recorded. A new booking still needs one.
+  if (!time && !(existing && !storeHhmm_(base.Time))) throw fail_('BAD_BOOKING');
   var clientName = String(pick('clientName', base.ClientName) || '').trim();
   if (!clientName) throw fail_('BAD_BOOKING');
   var roomId = String(pick('roomId', base.RoomID) || '').trim();
@@ -345,7 +353,7 @@ function storeBookingInput_(user, payload, rooms, rows, existing) {
 
   // No two live bookings in one room, and none doubled up on one person, at the same minute.
   var self = String(base.BookingID || '').trim();
-  var clash = rows.filter(function (b) {
+  var clash = !time ? [] : rows.filter(function (b) {
     if (String(b.BookingID).trim() === self) return false;
     var s = storeStatus_(b.Status);
     if (s === 'CANCELLED' || s === 'NOSHOW') return false;

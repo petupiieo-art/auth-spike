@@ -148,8 +148,8 @@ console.log('CODE_VERSION=' + probe.ctx.CODE_VERSION);
 // ---- Version guard: the backend under test must be exactly the reviewed bytes and revision ----
 // Printing the sha256 is not a check. Without comparing it, a modified Code.gs still prints "177 passed",
 // so the suite would certify the wrong file. Any mismatch stops the run before a single test executes.
-const EXPECTED_SHA = 'f2f82d81a6dd2f4b09de6813d09fd81ca4ad92892d3041d421a974bfbdfcfb50';
-const EXPECTED_VERSION = 'auth-spike-r13';
+const EXPECTED_SHA = '506c9794b0bcbbce73e6faf075531979560a405a6a093a713532f7942e1dc066';
+const EXPECTED_VERSION = 'auth-spike-r14';
 const guardErrors = [];
 if (SHA !== EXPECTED_SHA) {
   guardErrors.push('  sha256 of backend/Code.gs does not match the reviewed file\n'
@@ -690,6 +690,33 @@ t('an edit sets the status and the money flags on the row', () => {
   const r = call(e, 'updateBooking', { bookingId: 'B2', status: 'COMPLETED', paid: true, method: 'CASH' }, 'tok-emp');
   const row = e.store.Bookings.filter(x => x[bookCol('BookingID')] === 'B2')[0];
   return r.ok && row[bookCol('Status')] === 'COMPLETED' && row[bookCol('Paid')] === 'TRUE' && row[bookCol('Method')] === 'CASH';
+});
+t('a session imported with no time can be edited without inventing one', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
+    Bookings: [BOOK_HEAD, BOOK({ BookingID:'B7', Date:cairoIso(1), Time:'', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'من الشيت', Status:'COMPLETED', Amount:500, Paid:'FALSE' })] };
+  const e = bookEnv({ store: store });
+  const r = call(e, 'updateBooking', { bookingId: 'B7', paid: true }, 'tok-emp');
+  const row = e.store.Bookings[1];
+  return r.ok && row[bookCol('Paid')] === 'TRUE' && row[bookCol('Time')] === '' && row[bookCol('ClientName')] === 'من الشيت';
+});
+t('a new booking still needs a time, whatever the imported rows look like', () =>
+  code(call(bookEnv(), 'addBooking', { date: cairoIso(2), time: '', roomId: 'R1', clientName: 'x', amount: 1, employeeId: 'EMP-B' }, 'tok-admin')) === 'BAD_BOOKING');
+t('two sessions with no time do not clash with each other', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
+    Bookings: [BOOK_HEAD,
+      BOOK({ BookingID:'B8', Date:cairoIso(1), Time:'', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'أ', Status:'COMPLETED', Amount:500 }),
+      BOOK({ BookingID:'B9', Date:cairoIso(1), Time:'', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'ب', Status:'COMPLETED', Amount:500 })] };
+  const e = bookEnv({ store: store });
+  return code(call(e, 'updateBooking', { bookingId: 'B8', paid: true }, 'tok-emp')) === 'OK'
+    && code(call(e, 'updateBooking', { bookingId: 'B9', paid: true }, 'tok-emp')) === 'OK';
+});
+t('the day puts sessions with a time first and the untimed ones after', () => {
+  const store = { Staff: STAFF(), Rooms: ROOMS(), Payments: [PAY_HEAD],
+    Bookings: [BOOK_HEAD,
+      BOOK({ BookingID:'B1', Date:cairoIso(1), Time:'', RoomID:'R1', EmployeeID:'EMP-A', ClientName:'بدون وقت', Status:'COMPLETED', Amount:100 }),
+      BOOK({ BookingID:'B2', Date:cairoIso(1), Time:'10:00', RoomID:'R2', EmployeeID:'EMP-A', ClientName:'بعشرة', Status:'SCHEDULED', Amount:100 })] };
+  const r = call(bookEnv({ store: store }), 'bookings', { date: cairoIso(1) }, 'tok-emp');
+  return r.ok && r.data.bookings.map(b => b.client).join() === 'بعشرة,بدون وقت';
 });
 t('an employee cannot edit another employee\'s booking: it looks exactly like a missing one', () =>
   code(call(bookEnv(), 'updateBooking', { bookingId: 'B3', status: 'CANCELLED' }, 'tok-emp')) === 'NOT_FOUND');

@@ -43,7 +43,7 @@
 
   function errText(code) {
     if (code === 'BOOKING_CLASH') return 'الميعاد ده محجوز بالفعل — غيّر الوقت أو الغرفة.';
-    if (code === 'BAD_BOOKING') return 'راجع البيانات: الوقت، الغرفة، اسم العميل والسعر مطلوبين.';
+    if (code === 'BAD_BOOKING') return 'راجع البيانات: الغرفة واسم العميل مطلوبين، والوقت مطلوب للحجز الجديد.';
     if (code === 'NOT_FOUND') return 'الحجز ده مش موجود أو مش بتاعك.';
     if (code === 'STORE_NOT_READY') return 'قاعدة بيانات المركز لسه مش متظبطة.';
     if (code === 'BUSY') return 'في حد بيحفظ في نفس اللحظة. جرّب تاني.';
@@ -52,11 +52,18 @@
 
   function load(date) {
     el('list').innerHTML = '<div class="loading">بنجيب حجوزات اليوم…</div>';
+    // A request that never answers must not leave the page looking like it is still loading: say so instead.
+    var settled = false;
+    var timer = setTimeout(function () {
+      if (!settled) el('list').innerHTML = '<div class="empty"><b>السيرفر بياخد وقت أطول من المعتاد.</b><p>جرّب تحديث الصفحة بعد شوية.</p></div>';
+    }, 25000);
     return Data.bookings(date).then(function (d) {
+      settled = true; clearTimeout(timer);
       state.date = d.date || date;
       state.data = d;
       render();
     }).catch(function (e) {
+      settled = true; clearTimeout(timer);
       if (e.code === 'NO_TOKEN' || e.code === 'INVALID_TOKEN') {
         Data.signOut(); location.replace(window.CONFIG.SIGNIN_PAGE); return;
       }
@@ -69,7 +76,9 @@
     state.today = state.today || d.date;
     el('dayLabel').textContent = state.date === state.today ? 'النهارده' : longLabel(state.date);
     if (state.date === state.today) el('dayLabel').textContent = 'النهارده · ' + longLabel(state.date);
-    el('dayCount').textContent = d.bookings.length ? num(d.bookings.length) + ' حجوزات' : 'مفيش حجوزات';
+    el('dayCount').textContent = d.bookings.length
+      ? Data.counted(d.bookings.length, ['حجز واحد', 'حجزين', 'حجوزات', 'حجز'])
+      : 'مفيش حجوزات';
 
     if (!d.bookings.length) {
       el('list').innerHTML = '<div class="empty">' +

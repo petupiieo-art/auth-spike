@@ -87,12 +87,12 @@
 
     el('money').innerHTML =
       '<div class="mcard"><div class="k">' + (admin ? 'إيراد النهارده' : 'نصيبي النهارده') + '</div>' +
-      '<div class="v tnum">' + esc(egp(m.today)) + '</div><div class="s">' + num(m.todayPayments) + ' دفعة</div></div>' +
+      '<div class="v tnum">' + esc(egp(m.today)) + '</div><div class="s">' + Data.counted(m.todayPayments, ['دفعة واحدة', 'دفعتين', 'دفعات', 'دفعة']) + '</div></div>' +
       '<div class="mcard"><div class="k">' + (admin ? 'إيراد الأسبوع' : 'نصيبي الأسبوع ده') + '</div>' +
-      '<div class="v tnum">' + esc(egp(m.week)) + '</div><div class="s">' + num(m.weekPayments) + ' دفعة من السبت</div></div>';
+      '<div class="v tnum">' + esc(egp(m.week)) + '</div><div class="s">' + Data.counted(m.weekPayments, ['دفعة واحدة', 'دفعتين', 'دفعات', 'دفعة']) + ' من السبت</div></div>';
 
     el('nextTitle').textContent = admin ? 'الجلسات الجاية' : 'جلساتي الجاية';
-    el('nextMeta').textContent = (d.next && d.next.length) ? num(d.next.length) + ' جلسة' : '';
+    el('nextMeta').textContent = (d.next && d.next.length) ? Data.counted(d.next.length, ['جلسة واحدة', 'جلستين', 'جلسات', 'جلسة']) : '';
     var list = el('nextList');
     if (!d.next || !d.next.length) {
       list.innerHTML = '<div class="empty">' +
